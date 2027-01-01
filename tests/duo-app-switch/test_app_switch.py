@@ -38,13 +38,26 @@ static void *demote(void *x) { usleep(4000000); role = 6; return 0; }
 static void left(void) { excport_note_app_transition(); excport_note_app_left(); g_excport_backgrounded = 1; }
 static void *flap(void *x) { for (int i = 0; i < 130; i++) { excport_note_app_transition(); usleep(100000); } return 0; }
 static void near(unsigned ms, unsigned want) { printf("%u of %u ms\n", ms, want); assert(ms + 30 >= want && ms < want + 400); }
+// A sleep is a lower bound: on a loaded runner 1500 ms can be 1560, and the
+// 500 ms that is left of the 2 s settle window is then 440. Measuring the sleep
+// and expecting what is actually left keeps the assertion as strict as before
+// without making it a test of the scheduler.
+static unsigned elapsed_ms(const struct timespec *from) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (unsigned)((now.tv_sec - from->tv_sec) * 1000 + (now.tv_nsec - from->tv_nsec) / 1000000);
+}
 int main(int argc, char **argv) {
     pthread_t t;
+    struct timespec before;
+    unsigned slept;
     switch (argv[1][0]) {
     case '0': near(excport_wait_app_transition_settled(), 0); break;                              // no change yet
     case '1': excport_note_app_transition(); near(excport_wait_app_transition_settled(), 2000);
               near(excport_wait_app_transition_settled(), 0); break;                              // settled: at once
-    case '2': excport_note_app_transition(); usleep(1500000); near(excport_wait_app_transition_settled(), 500); break;
+    case '2': excport_note_app_transition(); clock_gettime(CLOCK_MONOTONIC, &before); usleep(1500000);
+              slept = elapsed_ms(&before);
+              near(excport_wait_app_transition_settled(), slept < 2000 ? 2000 - slept : 0); break;
     case '3': excport_note_app_transition(); pthread_create(&t, 0, again, 0); near(excport_wait_app_transition_settled(), 3000); break;
     case '4': g_excport_terminating = 1; excport_note_app_transition(); near(excport_wait_app_transition_settled(), 1000); break;
     case '5': pthread_create(&t, 0, flap, 0); usleep(50000); near(excport_wait_app_transition_settled(), 10000); break;   // never forever
