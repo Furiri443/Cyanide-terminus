@@ -36,6 +36,11 @@ jobs:
         # of an eighteen-second xcodebuild and only on a machine with Xcode.
         run: python tools/chain/bundle_collisions.py
 
+      - name: Disassembler for the monitor model
+        # tools/sptm/el2_model.py drives capstone.  Its tests assert what SPTM
+        # enforces, so they must run rather than skip.
+        run: python -m pip install --upgrade pip capstone
+
       - name: Toolchain-free tests
         run: python tools/ci/run_windows_tests.py
 
@@ -73,6 +78,11 @@ jobs:
         run: |
           python tools/terminus/gen_kernel_manifest.py --check
           python tools/terminus/gen_support_matrix.py --check
+
+      - name: Disassembler for the monitor model
+        # tools/sptm/el2_model.py drives capstone, and the monitor-model tests
+        # assert what SPTM enforces; they must run here, not skip.
+        run: python -m pip install --upgrade pip capstone
 
       - name: SPTM chain sources parse
         # The module and the Termius seam are not part of the app target, so

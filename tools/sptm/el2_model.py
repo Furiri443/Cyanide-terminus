@@ -450,6 +450,11 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
 
+    if args.cmd in ("model", "check") and Cs is None:
+        sys.stderr.write("el2_model needs capstone: "
+                         "python -m pip install capstone\n")
+        return 2
+
     if args.cmd == "compare":
         before = json.load(open(args.before, encoding="utf-8"))
         after = json.load(open(args.after, encoding="utf-8"))

@@ -141,6 +141,24 @@ python tools/sptm/presence.py --needles-file tools/sptm/needles-820.txt \
 
 `SPTM-BYPASS-ANALYSIS.md` is the analysis this workflow exists to regenerate.
 
+The same job re-derives what the monitor *enforces* and holds it to the
+committed snapshots, so a build that starts policing EL1 accesses cannot be
+mistaken for one that does not:
+
+```sh
+python tools/sptm/el2_model.py model .work/sptm/24A446.bin --json /tmp/model.json
+python tools/sptm/el2_model.py check .work/sptm/24A446.bin tools/sptm/el2-model-24A446.json
+python tools/sptm/el2_model.py compare tools/sptm/el2-model-24A5390f.json \
+  tools/sptm/el2-model-24A446.json
+python tools/sptm/el2_model.py dt .work/dt-d53g.adt --json tools/sptm/el2-device-a14.json
+```
+
+`check` exits non-zero on any change to the verdict or to the callable surface,
+which is what turns the design documents into something CI can falsify. The
+device-tree snapshot is refreshed by hand: the member name depends on the SoC
+(`d53gap` for iPhone13,1/13,2, `d53pap` for 13,3/13,4), so the workflow does not
+guess it.
+
 ## Device tree
 
 `Firmware/DeviceTree.d53gap.im4p` is not an FDT blob: it is an Apple flat ADT

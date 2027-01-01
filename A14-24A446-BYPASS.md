@@ -68,6 +68,54 @@ The SPTM delta between the two builds is what `SPTM-BYPASS-ANALYSIS.md` C1/C2
 hang on; the GPU-firmware path in this chain does not depend on it, because it
 does not execute in SPTM at all.
 
+### Device tree: the bus masters that can reach a physical page
+
+`el2_model.py dt` over the same file, recorded in `tools/sptm/el2-device-a14.json`:
+
+| fact | value |
+| --- | --- |
+| DART compatible | `dart,t8020` (at `0x143ec`, with `page-size`, `diag-config`) |
+| DART nodes | 20, incl. `dart-ane`, `dart-isp`, `dart-disp0`, `dart-jpeg0`, `dart-aop`, `dart-sep`, `dart-sio` |
+| GPU mapper | `iommu-mapper,gfx` (separate from `iommu-parent`) |
+| AMCC lock groups | `amcc-ctrr-a`..`d`, phandles `0xc`..`0xf` |
+| SART | `sart,coastguard`, `sart-ans`, `sart-power-reg-offset` |
+
+The monitor compiles exactly one DMA implementation, T8020, and the A14 device
+tree declares the same one. So the DART endpoints SPTM validates are *this
+SoC's* DART, and the GPU reaches memory through the DART stream that
+`iommu-mapper,gfx` describes - not through a path the monitor never sees.
+
+### What the monitor does not do (derived, see SPTM-BYPASS-ANALYSIS.md §7)
+
+`tools/sptm/el2_model.py` answers this from the binary, identically on all five
+iOS 27 monitors: no fault-time stage-1 walk, no second-stage tree walked for
+XNU, EL1 roots installed from EL2, enforcement only through CTRR lock groups,
+the call-gated map API and monitor-owned IOMMU state. Re-run before starting:
+
+```powershell
+python tools\sptm\el2_model.py check D:\TermiusEX\.work\sptm\sptm-24A446.bin `
+  tools\sptm\el2-model-24A446.json
+```
+
+---
+
+## Predictions the device run has to settle
+
+Each row is falsifiable from the sheet above. A contradiction is not a failed
+experiment - it is the fastest way to learn that the model in §7 is wrong, and
+it says which part.
+
+| # | prediction | how it is observed | if it contradicts |
+| --- | --- | --- | --- |
+| 1 | `gfx_g13_report()` finds the registry marker inside `0x205000000…0x207000000` on both devices, at *different* physical addresses (firmware is slid per boot) | `registry` / `marker` rows, two boots | the A13 page `0x206050000` is not the A14 convention; widen the window before touching anything else |
+| 2 | an EL1 store to a page-table frame SPTM has locked is refused, while the same store from the GPU stream lands | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA | if the EL1 store also succeeds, the frame is not in a CTRR lock group at all: the GPU path is unnecessary for that frame and the bypass is a plain kernel write |
+| 3 | an installed PTE stays installed | read `target_rw_pte` back after the first `physrw` round-trip, then again after a fault storm, and compare | if it reverts, §7 is wrong about revalidation and the monitor must be re-read before any further work |
+| 4 | `libjailbreak_physrw_pte_init` returns 0 on 24A5390f and on 24A446 with the same code path | step 2, both builds | a build-dependent failure means the difference is in the kernel side, not the monitor: check `A14-24A5390F-VALIDATION.md` offsets first |
+| 5 | the DART ordering test panics on 27.0.1 and not on beta 4 | `SET_SMMU_WINDOW` / `DISABLE_TRANSLATION` sequence, both devices | a beta-4 panic contradicts the derived surface (the two violation names are absent in 820.0.16); record the panic string and stop |
+
+Rows 2 and 5 are the two that actually test the SPTM model. Rows 1 and 4 test
+the port; row 3 tests the assumption the whole design rests on.
+
 ---
 
 ## Record from the device
