@@ -54,8 +54,9 @@ jobs:
           python-version: "3.12"
 
       # LZFSE is the only native dependency; wheels exist for arm64 macOS.
-      - name: Install the LZFSE decoder
-        run: python -m pip install --upgrade pip lzfse
+      # capstone drives `el2_model.py`, which disassembles the text section.
+      - name: Install the LZFSE decoder and capstone
+        run: python -m pip install --upgrade pip lzfse capstone
 
       - name: Slice, decode and diff SPTM
         env:
@@ -80,6 +81,26 @@ jobs:
       # Apple's own parser, on Apple's own runner, against ours.
       - name: Cross-check the Mach-O parse with otool
         run: python tools/sptm/xcheck.py "$RUNNER_TEMP/sptm"
+
+      # What the monitor actually enforces, re-derived from the bytes.  A build
+      # that starts walking EL1 tables in the fault path, or holds XNU under a
+      # stage-2 tree, invalidates SPTM-BYPASS-ANALYSIS.md section 7 - so it has
+      # to fail here rather than be noticed later.
+      - name: Re-derive the monitor's enforcement model
+        run: |
+          set -eu
+          failed=0
+          for snapshot in tools/sptm/el2-model-*.json; do
+            build=$(basename "$snapshot" .json)
+            build=${build#el2-model-}
+            binary=$(find "$RUNNER_TEMP/sptm" -maxdepth 1 -name "*$build.bin" | head -n 1)
+            if [ -z "$binary" ]; then
+              echo "::warning::no SPTM binary sliced for $build; snapshot not checked"
+              continue
+            fi
+            python tools/sptm/el2_model.py check "$binary" "$snapshot" || failed=1
+          done
+          exit $failed
 
       # The unslid SPTM/TXM bases the chain pins as staticSptmBase/staticTxmBase.
       # Re-derived from the IPSW every run so they cannot silently drift.

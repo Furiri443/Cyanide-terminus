@@ -26,6 +26,7 @@ tools/sptm/inventory.py  build -> SPTM version map, per device
 tools/sptm/pipeline.py   fetch + decode + diff + report, the CI entry point
 tools/sptm/presence.py   "does this build contain this symbol" matrix
 tools/sptm/xcheck.py     cross-check the parser against Apple's otool
+tools/sptm/el2_model.py  derive what the monitor enforces (see §7)
 ```
 
 The diff is content-based, not address-based: the image has no
@@ -45,10 +46,15 @@ $env:PYTHONUTF8=1
 python tools\sptm\pipeline.py --builds 24A5390f 24A437 24A446 24B119 24C101 `
   --local "24A5390f=D:\TermiusEX\iPhone13,2,iPhone13,3_27.0_24A5390f_Restore\Firmware\sptm.t8101.release.im4p" `
   --out D:\TermiusEX\.work\sptm
-python tools\sptm\presence.py --needles-file tools\sptm\needles-820.txt `
+python tools/sptm\presence.py --needles-file tools\sptm\needles-820.txt `
   --binaries b4=D:\TermiusEX\.work\sptm\sptm-iPhone132-24A5390f.bin `
              27.0.1=D:\TermiusEX\.work\sptm\sptm-iPhone132-24A446.bin `
   --markdown
+# and the derived model, which CI re-checks against the committed snapshots
+python tools\sptm\el2_model.py model D:\TermiusEX\.work\sptm\sptm-24A446.bin `
+  --json tools\sptm\el2-model-24A446.json
+python tools\sptm\el2_model.py check D:\TermiusEX\.work\sptm\sptm-24A446.bin `
+  tools\sptm\el2-model-24A446.json
 ```
 
 Beta 4 is passed with `--local` because Apple's CDN only carries release
@@ -83,8 +89,11 @@ Two rows matter for planning:
 
 `SPTM_FUNCTIONID_*` symbols, counted per build: **40, 40, 40, 40, 41**. The set
 is identical from beta 4 through 27.2; 27.3.1 adds exactly one
-(`SPTM_FUNCTIONID_REMAP_REGION_RNX`) and removes none. `SPTM_DISPATCH_TABLE_*`
-is 17 in every build.
+(`SPTM_FUNCTIONID_REMAP_REGION_RNX`) and removes none. Names carrying the
+`SPTM_DISPATCH_TABLE_` prefix number 16 in every build; §7.1's count comes from
+that strict prefix, and a looser match that also catches
+`SK_TO_SPTM_ENDPOINTID_REGISTER_DISPATCH_TABLE` (an entry-point id, not a
+table) gives 17.
 
 The dispatch validator is also unchanged - `dispatch_cmd_handler`,
 `validate_dispatch_target`, `validate_dispatch_endpoint_id`,
@@ -359,6 +368,12 @@ exist in beta 4 and cannot be probed there. Recorded so that a technique
 derived against 27.3.1 is not carried backwards: on 27.0 beta 4 / 27.0 /
 27.0.1 that dispatch ID resolves to nothing.
 
+### C6. The monitor's own VA translation utility - see §7.7
+
+Raised by the derivation in §7 rather than by the diff, and deliberately not
+ranked yet: `at s1e1r` at `0xfffffff0270ed978` makes the monitor translate a
+caller-supplied EL1 address through whatever the EL1 tables currently say.
+
 ## 6. What this analysis does not establish
 
 - A diff shows where Apple changed code, not that the old code was wrong.
@@ -384,7 +399,157 @@ derived against 27.3.1 is not carried backwards: on 27.0 beta 4 / 27.0 /
   Reading it as a removed check inverts the conclusion: beta 4 has less
   monitor surface, not a weaker version of the 27.0 surface.
 
-## 7. Where this hooks into the existing port
+## 7. The monitor's model, derived from the binaries
+
+Sections 3-5 read the monitor as a *diff*: what changed. This section answers
+the question the chain actually depends on - what does SPTM enforce, and does
+it enforce it per access or only when called - and it answers it from the
+instruction stream rather than from prose.
+
+`tools/sptm/el2_model.py` computes the answers; `tests/ios27-sptm/test_el2_model.py`
+re-checks them; the snapshots `tools/sptm/el2-model-<build>.json` are the
+record. `check` fails CI if a build stops matching its snapshot, so a monitor
+that starts policing accesses cannot be mistaken for one that does not.
+
+### 7.1 The measured model
+
+`model` over the five sliced binaries (full `__text` sweep, `skipdata` on):
+
+| | b4 `24A5390f` | 27.0 `24A437` | 27.0.1 `24A446` | 27.2 `24B119` | 27.3.1 `24C101` |
+| --- | --- | --- | --- | --- | --- |
+| SPTM version | 820.0.16 | 820.0.22 | 820.0.22 | 820.40.24 | 820.60.12 |
+| instructions decoded | 88,338 | 90,451 | 90,451 | 91,417 | 91,687 |
+| `at` operations | 1 | 1 | 1 | 1 | 1 |
+| HPFAR_EL2 reads | 0 | 0 | 0 | 0 | 0 |
+| HPFAR_EL2 writes | 1 | 1 | 1 | 1 | 1 |
+| FAR_EL2 + ESR_EL2 reads | 2 | 2 | 2 | 2 | 2 |
+| VTTBR_EL2 r/w | 1/2 | 1/2 | 1/2 | 1/2 | 1/2 |
+| VTCR_EL2 r/w | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
+| TLB maintenance ops | 61 | 61 | 61 | 61 | 61 |
+| TTBR0_EL1 writes | 4 | 4 | 4 | 4 | 4 |
+| TTBR1_EL1 writes | 4 | 4 | 4 | 4 | 4 |
+| EL1 function ids | 40 | 40 | 40 | 40 | 41 |
+| DART violation names | 38 | 40 | 40 | 40 | 40 |
+| fault-time stage-1 walk | absent | absent | absent | absent | absent |
+| second-stage for XNU | not-walked | not-walked | not-walked | not-walked | not-walked |
+
+Every CPU-side answer is identical across the whole series. The model does not
+depend on which iOS 27 build is installed.
+
+### 7.2 What each answer rests on
+
+**No fault-time translation.** The monitor reads `FAR_EL2` and `ESR_EL2`
+exactly once each, four bytes apart, at `0xfffffff02709839c` and
+`0xfffffff0270983a0`, inside the synchronous-exception frame save that stores
+`ELR_EL2`/`SPSR_EL2`/`FPSR`/`FPCR` into the same trap frame. It stores the
+fault address and syndrome and continues; it never consults them to decide
+anything. It never reads `HPFAR_EL2` at all - the single access is
+`msr hpfar_el2, x1` at `0xfffffff02709a78c`, restoring the saved value on the
+way back to EL1. There is no `at s12e1r`/`at s1e2r`, and no second-stage walk.
+
+**The one `at`.** `at s1e1r, x19` at `0xfffffff0270ed978` sits in a small
+helper that masks interrupts (`mrs daif` / `tst #0x1c0`), performs the
+translation, reads `PAR_EL1`, and recombines `(PAR & ~0xFFF) | (VA & 0xFFF)`.
+It is a VA-to-PA utility for a caller that already holds an EL1 virtual
+address - the opposite of a fault handler. It is recorded as candidate C6
+below because a utility that makes the monitor translate an
+attacker-influenced EL1 address through attacker-controlled leaf tables is a
+confused deputy by construction.
+
+**No stage-2 tree.** VTTBR_EL2 and VTCR_EL2 appear five times in 90,451
+instructions, and every one of them is a `bti c ; msr/mrs ; ret` accessor
+(`0xfffffff0270c2b94`, `0xfffffff0270c2ba0`, `0xfffffff0270c2bac`,
+`0xfffffff0270ecde8`, `0xfffffff0270ece0c`) or the `msr vttbr_el2, xzr` that
+clears the register on the way back to XNU (`0xfffffff0270ddbe8`). A monitor
+that walked a stage-2 tree would execute the walk itself; this one hands the
+register to another routine. `guests` are handled by the `GUEST_*` function
+ids, which is what the guest save/restore block at `0xfffffff0270ecde0` is for.
+
+**The monitor owns the top of the EL1 walk.** `TTBR0_EL1`, `TTBR1_EL1`,
+`TCR_EL1` and `SCTLR_EL1` are written from EL2 (`0xfffffff027098200` region,
+via the `*_el12` aliases) and followed by `tlbi vmalle1`. Together with the
+`CONFIGURE_ROOT`/`SWITCH_ROOT` function ids this is a root-install capability:
+SPTM decides which top-level table EL1 uses, and leaves the leaves to XNU.
+
+### 7.3 The resulting picture
+
+The monitor enforces through three mechanisms, none of which is per-access:
+
+1. **CTRR lock groups** - `amcc-ctrr-a`..`d` (phandles `0xc`..`0xf` in the A14
+   device tree), locked at boot (`ctrr_lock_boot`, `CTRR-A already enabled!`),
+   with `assert_ctrr_group_region_unlocked` guarding later use. This is
+   hardware region protection, decided once.
+2. **The call-gated map API** - 17 of the 40 EL1-callable ids can add, remove
+   or restate a mapping; each validates what it is handed, and nothing
+   re-validates afterwards.
+3. **Monitor-owned IOMMU state** - the guest DMA tables, plus the T8020 DART
+   entry points.
+
+### 7.4 What that means for the chain
+
+The design in `SPTM-JAILBREAK-CHAIN.md` assumes that a mapping created through
+a device path is not revisited by the monitor. The derivation says that is not
+a lucky property of one build but the structure of the monitor: there is no
+code that could revisit it. Concretely:
+
+- A leaf PTE written once through a bus master is not "re-checked on next
+  touch"; nothing in SPTM touches it again. `CONDEMN_LEAF_TABLE` /
+  `UNCONDEMN_LEAF_TABLE` are calls XNU makes, not reactions to an unexpected
+  mapping, so a stale-but-valid entry persists until XNU itself changes it.
+- The remaining question is therefore not "can SPTM detect the forgery" but
+  "which lock group does the writing master belong to", which is what
+  `assert_ctrr_group_region_unlocked` and the DART SID translation state
+  decide. That is a device-tree and IOMMU question, not a monitor-logic one.
+- Because the model is invariant from 820.0.16 to 820.60.12, a technique that
+  works against beta 4 is not invalidated by the 27.0/27.0.1 delta on the
+  CPU-side. The delta touched only the DART path (7.5).
+
+### 7.5 The delta, measured against the model
+
+`compare` between the snapshots: the entire `surface` block is byte-identical
+across all five builds except one field. Between 820.0.16 and 820.0.22 the DART
+violation set grows by exactly two names,
+`VIOLATION_T8020_DART_PS_WR_DIS_RACE` and
+`VIOLATION_T8020_DART_SID_TRANSLATION_DISABLED`; nothing is removed, and
+820.40.24 and 820.60.12 add nothing further. This corroborates §3.2(b) from the
+other direction: the only new *check* Apple added on a beta-4-reachable path is
+on the DART, and it is the check that matters for C1.
+
+Judgement: `PS_WR_DIS_RACE` is a read-modify-write race on the write-disable
+bit and `SID_TRANSLATION_DISABLED` is "hardware says this stream is not
+translating, the monitor thinks it is" - both are exactly the disagreement C1
+needs to create. Their existence in 27.0.1 and absence in beta 4 is the
+strongest available signal in either direction: Apple found this boundary worth
+policing in the release *after* the one this port targets.
+
+### 7.6 A14 device facts that C1 depends on
+
+`el2_model.py dt` over `DeviceTree.d53gap.adt` (27.0.1, iPhone13,2/13,3):
+
+- `compatible = "dart,t8020"` at 0x143ec, on a node with `page-size` and
+  `diag-config`. The monitor's only compiled DMA implementation is also
+  T8020, and `SPTM_DISPATCH_TABLE_T8020_DART_XNU` is one of the 16 table ids.
+  The T8020 endpoints are therefore *this SoC's* DART, not a foreign driver
+  compiled in by accident - which is the premise C1 needs and previously only
+  asserted.
+- 20 `dart*` nodes including `dart-ane`, `dart-isp`, `dart-disp0`, `dart-jpeg0`,
+  `dart-aop`, `dart-sep`, `dart-sio`.
+- `iommu-mapper,gfx` - the GPU's own mapper, separate from `iommu-parent`, over
+  the two `DENY`-tagged apertures already recorded in `A14-24A446-BYPASS.md`.
+- `amcc-ctrr-a`..`d`, plus `sart-*` keys (`sart,coastguard`, `sart-ans`,
+  `sart-power-reg-offset`).
+
+### 7.7 Candidate C6 - the VA translation utility
+
+New, and the only candidate this derivation added. `at s1e1r` (see 7.2) makes
+the monitor perform a stage-1 read translation of a caller-supplied EL1
+address. If a caller can reach this helper while holding a virtual address
+whose leaf PTE it controls, the monitor translates through it and acts on the
+resulting physical address. Recorded rather than ranked: its reachability
+depends on which of the 40 function ids call it, and that call-graph is the
+next thing to derive, not something this pass established.
+
+## 8. Where this hooks into the existing port
 
 The kernel-side work in this repo is independent of everything above: the
 A14/24A5390f offsets and the RemoteCall target

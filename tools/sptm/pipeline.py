@@ -107,6 +107,9 @@ def main(argv=None):
         (out / f"{build}.txt").write_text(
             "\n".join(f"0x{va:016x} {text}" for va, text in macho.strings()),
             encoding="utf-8")
+        # The decoded image, so `el2_model.py check` can re-derive the
+        # enforcement model from the same bytes the report was built from.
+        (out / f"{build}.bin").write_bytes(macho.data)
 
     ordered = [row["build"] for row in rows]
     for older, newer in zip(ordered, ordered[1:]):

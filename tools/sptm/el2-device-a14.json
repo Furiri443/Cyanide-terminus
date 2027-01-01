@@ -1,0 +1,47 @@
+{
+  "bytes": 255496,
+  "ctrr_lock_groups": [
+    "amcc-ctrr-a",
+    "amcc-ctrr-b",
+    "amcc-ctrr-c",
+    "amcc-ctrr-d"
+  ],
+  "dart_compatible": [
+    "dart,t8020"
+  ],
+  "dart_nodes": [
+    "dart",
+    "dart-ane",
+    "dart-aop",
+    "dart-apcie1",
+    "dart-apcie2",
+    "dart-avd",
+    "dart-ave",
+    "dart-dcp",
+    "dart-disp0",
+    "dart-isp",
+    "dart-jpeg0",
+    "dart-jpeg1",
+    "dart-mapper",
+    "dart-options",
+    "dart-pmp",
+    "dart-rsm",
+    "dart-scaler",
+    "dart-sep",
+    "dart-sio",
+    "dart-usb"
+  ],
+  "iommu_mappers": [
+    "iommu-mapper",
+    "iommu-mapper,gfx"
+  ],
+  "path": "DeviceTree.d53gap.adt",
+  "sart_keys": [
+    "sart",
+    "sart,coastguard",
+    "sart-ans",
+    "sart-power-managed",
+    "sart-power-reg-offset",
+    "sart-version"
+  ]
+}

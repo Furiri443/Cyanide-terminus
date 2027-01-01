@@ -1,0 +1,458 @@
+{
+  "binary": {
+    "source_version": "820.60.12.0.0",
+    "sptm_version": "SPTM-820.60.12",
+    "text_bytes": 359076,
+    "uuid": "A9D7130B92B437F6BFE4653FBC722AF0"
+  },
+  "evidence": {
+    "at_ops": [
+      {
+        "at": 18446744005645364424,
+        "op": "s1e1r, x19"
+      }
+    ],
+    "at_sites": 1,
+    "bytes_not_decoded": 520,
+    "el1_table_registers": {
+      "sctlr_el1_writes": 12,
+      "tcr_el1_writes": 11,
+      "ttbr0_el1_reads": 1,
+      "ttbr0_el1_writes": 4,
+      "ttbr1_el1_reads": 0,
+      "ttbr1_el1_writes": 4
+    },
+    "esr_el2_reads": [
+      {
+        "address": 18446744005645009824
+      }
+    ],
+    "far_el2_reads": [
+      {
+        "address": 18446744005645009820
+      }
+    ],
+    "fault_register_reads": 2,
+    "fault_register_window": {
+      "hi": 18446744005645009824,
+      "lo": 18446744005645009820,
+      "span": 4
+    },
+    "hcr_masks": [
+      {
+        "at": 18446744005645022644,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645022644,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645022924,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645022924,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645023204,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645023204,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645023484,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645023484,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645023764,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645023764,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645024044,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645024044,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645024124,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645024124,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645025548,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645025548,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      },
+      {
+        "at": 18446744005645025628,
+        "inspects_rw": false,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 268435455
+      },
+      {
+        "at": 18446744005645025628,
+        "inspects_rw": true,
+        "inspects_tge": true,
+        "inspects_vm": true,
+        "mask": 18446744073575333889
+      }
+    ],
+    "hcr_reads": 15,
+    "hcr_writes": 7,
+    "hpfar_el2_reads": 0,
+    "hpfar_el2_writes": 1,
+    "indirect_branches": 7,
+    "instructions_decoded": 91687,
+    "smc_sites": 0,
+    "stage2_sites": [
+      {
+        "address": 18446744005645361464,
+        "kind": "read",
+        "reg": "vttbr_el2",
+        "role": "accessor"
+      },
+      {
+        "address": 18446744005645187288,
+        "kind": "write",
+        "reg": "vttbr_el2",
+        "role": "accessor"
+      },
+      {
+        "address": 18446744005645298708,
+        "kind": "write",
+        "reg": "vttbr_el2",
+        "role": "clear"
+      },
+      {
+        "address": 18446744005645361500,
+        "kind": "read",
+        "reg": "vtcr_el2",
+        "role": "accessor"
+      },
+      {
+        "address": 18446744005645361512,
+        "kind": "write",
+        "reg": "vtcr_el2",
+        "role": "accessor"
+      }
+    ],
+    "tlbi_ops": [
+      "tlbi alle1os",
+      "tlbi aside1, x8",
+      "tlbi aside1is, x21",
+      "tlbi aside1is, x8",
+      "tlbi aside1is, x9",
+      "tlbi aside1os, x8",
+      "tlbi ipas2e1is, x8",
+      "tlbi ipas2le1is, x8",
+      "tlbi ripas2e1is, x8",
+      "tlbi ripas2le1is, x8",
+      "tlbi rvaae1, x0",
+      "tlbi rvaae1is, x21",
+      "tlbi rvaae1is, x8",
+      "tlbi rvaae1os, x0",
+      "tlbi rvaale1, x8",
+      "tlbi rvaale1is, x21",
+      "tlbi rvaale1is, x8",
+      "tlbi rvaale1os, x0",
+      "tlbi rvae1is, x21",
+      "tlbi rvae1is, x8",
+      "tlbi rvae1os, x0",
+      "tlbi rvale1is, x21",
+      "tlbi rvale1is, x8",
+      "tlbi rvale1os, x0",
+      "tlbi vaae1is, x21",
+      "tlbi vaae1is, x8",
+      "tlbi vaae1os, x0",
+      "tlbi vaale1, x8",
+      "tlbi vaale1is, x21",
+      "tlbi vaale1is, x8",
+      "tlbi vaale1os, x0",
+      "tlbi vae1is, x21",
+      "tlbi vae1is, x8",
+      "tlbi vae1os, x0",
+      "tlbi vale1is, x21",
+      "tlbi vale1is, x8",
+      "tlbi vale1os, x0",
+      "tlbi vmalle1",
+      "tlbi vmalle1is",
+      "tlbi vmalls12e1is"
+    ],
+    "tlbi_sites": 61,
+    "vtcr_el2_reads": 1,
+    "vtcr_el2_writes": 1,
+    "vttbr_el2_reads": 1,
+    "vttbr_el2_writes": 2
+  },
+  "surface": {
+    "boot_only_calls": [
+      "SPTM_FUNCTIONID_FIXUPS_COMPLETE",
+      "SPTM_FUNCTIONID_LOCKDOWN",
+      "SPTM_FUNCTIONID_OUTPUT_AREA",
+      "SPTM_FUNCTIONID_REGISTER_CPU",
+      "SPTM_FUNCTIONID_REGISTER_EXC_RETURN",
+      "SPTM_FUNCTIONID_RETYPE",
+      "SPTM_FUNCTIONID_SPTM_SERIAL_DISABLE",
+      "SPTM_FUNCTIONID_SPTM_SERIAL_PUTC"
+    ],
+    "ctrr_symbols": [
+      "%s: CTRR-A already enabled! %#llx",
+      "%s: wrong frame type for SPTM CTRR protected page tables: %s",
+      "CTRR-A",
+      "amcc-ctrr-a",
+      "assert_ctrr_group_region_unlocked",
+      "ctrr_amcc_find_lock_group_data",
+      "ctrr_dt_get_force_flush_offset",
+      "ctrr_dt_get_lock_group",
+      "ctrr_dt_get_lock_type",
+      "ctrr_dt_get_memcache_enable_status",
+      "ctrr_dt_get_uint32",
+      "ctrr_lock_boot",
+      "ctrr_map_lock_group",
+      "kernel-ctrr-to-be-enabled",
+      "key-sptm-ctrr",
+      "key-xnu-ctrr",
+      "sptm_determine_kernel_ctrr",
+      "xnu_ctrr_dispatch_table"
+    ],
+    "dart_endpoint_names": 16,
+    "dart_tokens": [
+      "T8020"
+    ],
+    "dart_violation_names": 40,
+    "dart_violations": [
+      "VIOLATION_T8020_DART_FREE_TABLE_IN_USE",
+      "VIOLATION_T8020_DART_INVALID_ADDRESS",
+      "VIOLATION_T8020_DART_INVALID_DART_ID",
+      "VIOLATION_T8020_DART_INVALID_DART_INSTANCE",
+      "VIOLATION_T8020_DART_INVALID_DVA",
+      "VIOLATION_T8020_DART_INVALID_DVA_END",
+      "VIOLATION_T8020_DART_INVALID_ERR_MASK",
+      "VIOLATION_T8020_DART_INVALID_FTE_TYPE",
+      "VIOLATION_T8020_DART_INVALID_HARDWARE_VERSION",
+      "VIOLATION_T8020_DART_INVALID_INTERMEDIATE_LEVEL_TTE",
+      "VIOLATION_T8020_DART_INVALID_LEVEL",
+      "VIOLATION_T8020_DART_INVALID_MAPPING",
+      "VIOLATION_T8020_DART_INVALID_MAP_OPTION",
+      "VIOLATION_T8020_DART_INVALID_NBYTES",
+      "VIOLATION_T8020_DART_INVALID_POWER_STATE",
+      "VIOLATION_T8020_DART_INVALID_PTE",
+      "VIOLATION_T8020_DART_INVALID_PTE_REMAP",
+      "VIOLATION_T8020_DART_INVALID_RETYPE_DART_ID",
+      "VIOLATION_T8020_DART_INVALID_RETYPE_LEVEL",
+      "VIOLATION_T8020_DART_INVALID_RETYPE_NEW_TYPE",
+      "VIOLATION_T8020_DART_INVALID_RETYPE_SID",
+      "VIOLATION_T8020_DART_INVALID_SID",
+      "VIOLATION_T8020_DART_INVALID_SK_POLLER",
+      "VIOLATION_T8020_DART_INVALID_SMMU_WINDOW",
+      "VIOLATION_T8020_DART_INVALID_STT_DEPTH",
+      "VIOLATION_T8020_DART_INVALID_STT_INDEX",
+      "VIOLATION_T8020_DART_INVALID_TARGET_LEVEL_TTE",
+      "VIOLATION_T8020_DART_INVALID_TLB_OP_INDEX",
+      "VIOLATION_T8020_DART_INVALID_TSD_DART_ID",
+      "VIOLATION_T8020_DART_INVALID_TSD_LEVEL",
+      "VIOLATION_T8020_DART_INVALID_TSD_SID",
+      "VIOLATION_T8020_DART_INVALID_UNMAP",
+      "VIOLATION_T8020_DART_MULTIPLE_MAP_TABLE",
+      "VIOLATION_T8020_DART_PROT_MISMATCH",
+      "VIOLATION_T8020_DART_PS_WR_DIS_RACE",
+      "VIOLATION_T8020_DART_RACE",
+      "VIOLATION_T8020_DART_SID_ACCESS_DENIED",
+      "VIOLATION_T8020_DART_SID_RACE",
+      "VIOLATION_T8020_DART_SID_TRANSLATION_DISABLED",
+      "VIOLATION_T8020_DART_UNPERMITTED_TLIMIT_CLAMP"
+    ],
+    "dispatch_tables": [
+      "SPTM_DISPATCH_TABLE_CPUTRACE",
+      "SPTM_DISPATCH_TABLE_GEN3_DART_SK",
+      "SPTM_DISPATCH_TABLE_GEN3_DART_XNU",
+      "SPTM_DISPATCH_TABLE_HIB",
+      "SPTM_DISPATCH_TABLE_NVME",
+      "SPTM_DISPATCH_TABLE_RESERVED2",
+      "SPTM_DISPATCH_TABLE_SART",
+      "SPTM_DISPATCH_TABLE_SHART",
+      "SPTM_DISPATCH_TABLE_SK_BOOTSTRAP",
+      "SPTM_DISPATCH_TABLE_T6000_DART_XNU",
+      "SPTM_DISPATCH_TABLE_T8020_DART_XNU",
+      "SPTM_DISPATCH_TABLE_T8110_DART_SK",
+      "SPTM_DISPATCH_TABLE_T8110_DART_XNU",
+      "SPTM_DISPATCH_TABLE_TXM_BOOTSTRAP",
+      "SPTM_DISPATCH_TABLE_UAT",
+      "SPTM_DISPATCH_TABLE_XNU_BOOTSTRAP"
+    ],
+    "function_ids": [
+      "SPTM_FUNCTIONID_AUTH_USER_POINTER",
+      "SPTM_FUNCTIONID_BATCH_SIGN_USER_POINTER",
+      "SPTM_FUNCTIONID_CONDEMN_LEAF_TABLE",
+      "SPTM_FUNCTIONID_CONFIGURE_ROOT",
+      "SPTM_FUNCTIONID_CONFIGURE_SHAREDREGION",
+      "SPTM_FUNCTIONID_CPU_ID",
+      "SPTM_FUNCTIONID_FIXUPS_COMPLETE",
+      "SPTM_FUNCTIONID_GUEST_DISPATCH",
+      "SPTM_FUNCTIONID_GUEST_EXIT",
+      "SPTM_FUNCTIONID_GUEST_STAGE1_TLBOP",
+      "SPTM_FUNCTIONID_GUEST_STAGE2_TLBOP",
+      "SPTM_FUNCTIONID_GUEST_VA_TO_IPA",
+      "SPTM_FUNCTIONID_HIB_BEGIN",
+      "SPTM_FUNCTIONID_HIB_FINALIZE_NON_WIRED",
+      "SPTM_FUNCTIONID_HIB_VERIFY_HASH_NON_WIRED",
+      "SPTM_FUNCTIONID_IOFILTER_PROTECTED_WRITE",
+      "SPTM_FUNCTIONID_LOCKDOWN",
+      "SPTM_FUNCTIONID_MAP_PAGE",
+      "SPTM_FUNCTIONID_MAP_TABLE",
+      "SPTM_FUNCTIONID_NEST_REGION",
+      "SPTM_FUNCTIONID_OUTPUT_AREA",
+      "SPTM_FUNCTIONID_REGISTER_CPU",
+      "SPTM_FUNCTIONID_REGISTER_EXC_RETURN",
+      "SPTM_FUNCTIONID_REMAP_REGION_RNX",
+      "SPTM_FUNCTIONID_RETYPE",
+      "SPTM_FUNCTIONID_SET_SHARED_REGION",
+      "SPTM_FUNCTIONID_SIGN_USER_POINTER",
+      "SPTM_FUNCTIONID_SLIDE_REGION",
+      "SPTM_FUNCTIONID_SPTM_SERIAL_DISABLE",
+      "SPTM_FUNCTIONID_SPTM_SERIAL_PUTC",
+      "SPTM_FUNCTIONID_SURT_ALLOC",
+      "SPTM_FUNCTIONID_SURT_FREE",
+      "SPTM_FUNCTIONID_SWITCH_ROOT",
+      "SPTM_FUNCTIONID_UNCONDEMN_LEAF_TABLE",
+      "SPTM_FUNCTIONID_UNMAP_DISJOINT",
+      "SPTM_FUNCTIONID_UNMAP_REGION",
+      "SPTM_FUNCTIONID_UNMAP_TABLE",
+      "SPTM_FUNCTIONID_UNNEST_REGION",
+      "SPTM_FUNCTIONID_UPDATE_DISJOINT",
+      "SPTM_FUNCTIONID_UPDATE_DISJOINT_MULTIPAGE",
+      "SPTM_FUNCTIONID_UPDATE_REGION"
+    ],
+    "mapping_calls": [
+      "SPTM_FUNCTIONID_CONDEMN_LEAF_TABLE",
+      "SPTM_FUNCTIONID_CONFIGURE_ROOT",
+      "SPTM_FUNCTIONID_CONFIGURE_SHAREDREGION",
+      "SPTM_FUNCTIONID_MAP_PAGE",
+      "SPTM_FUNCTIONID_MAP_TABLE",
+      "SPTM_FUNCTIONID_NEST_REGION",
+      "SPTM_FUNCTIONID_SET_SHARED_REGION",
+      "SPTM_FUNCTIONID_SLIDE_REGION",
+      "SPTM_FUNCTIONID_SWITCH_ROOT",
+      "SPTM_FUNCTIONID_UNCONDEMN_LEAF_TABLE",
+      "SPTM_FUNCTIONID_UNMAP_DISJOINT",
+      "SPTM_FUNCTIONID_UNMAP_REGION",
+      "SPTM_FUNCTIONID_UNMAP_TABLE",
+      "SPTM_FUNCTIONID_UNNEST_REGION",
+      "SPTM_FUNCTIONID_UPDATE_DISJOINT",
+      "SPTM_FUNCTIONID_UPDATE_DISJOINT_MULTIPAGE",
+      "SPTM_FUNCTIONID_UPDATE_REGION"
+    ],
+    "uat_endpoints": [
+      "SPTM_UAT_ENDPOINT_DESTROY_STATE",
+      "SPTM_UAT_ENDPOINT_GET_INFO",
+      "SPTM_UAT_ENDPOINT_INIT_STATE",
+      "SPTM_UAT_ENDPOINT_MAP_BEGIN",
+      "SPTM_UAT_ENDPOINT_MAP_CONTINUE",
+      "SPTM_UAT_ENDPOINT_MAP_TABLE",
+      "SPTM_UAT_ENDPOINT_PREPARE_FW_UNMAP_BEGIN",
+      "SPTM_UAT_ENDPOINT_PREPARE_FW_UNMAP_CONTINUE",
+      "SPTM_UAT_ENDPOINT_REMOVE_CTX_ID",
+      "SPTM_UAT_ENDPOINT_REVOKE_SAPT_MULTIPAGE",
+      "SPTM_UAT_ENDPOINT_SET_CTX_ID",
+      "SPTM_UAT_ENDPOINT_UNMAP_BEGIN",
+      "SPTM_UAT_ENDPOINT_UNMAP_CONTINUE",
+      "SPTM_UAT_ENDPOINT_UNMAP_TABLE"
+    ],
+    "unclassified_calls": [
+      "SPTM_FUNCTIONID_AUTH_USER_POINTER",
+      "SPTM_FUNCTIONID_BATCH_SIGN_USER_POINTER",
+      "SPTM_FUNCTIONID_CPU_ID",
+      "SPTM_FUNCTIONID_GUEST_DISPATCH",
+      "SPTM_FUNCTIONID_GUEST_EXIT",
+      "SPTM_FUNCTIONID_GUEST_STAGE1_TLBOP",
+      "SPTM_FUNCTIONID_GUEST_STAGE2_TLBOP",
+      "SPTM_FUNCTIONID_GUEST_VA_TO_IPA",
+      "SPTM_FUNCTIONID_HIB_BEGIN",
+      "SPTM_FUNCTIONID_HIB_FINALIZE_NON_WIRED",
+      "SPTM_FUNCTIONID_HIB_VERIFY_HASH_NON_WIRED",
+      "SPTM_FUNCTIONID_IOFILTER_PROTECTED_WRITE",
+      "SPTM_FUNCTIONID_REMAP_REGION_RNX",
+      "SPTM_FUNCTIONID_SIGN_USER_POINTER",
+      "SPTM_FUNCTIONID_SURT_ALLOC",
+      "SPTM_FUNCTIONID_SURT_FREE"
+    ]
+  },
+  "verdict": {
+    "q1_fault_time_stage1_walk": "absent",
+    "q2_second_stage_for_xnu": "not-walked",
+    "q3_tlb_maintenance": "present",
+    "q4_el1_roots_installed_from_el2": true,
+    "q5_dma_implementation": [
+      "T8020"
+    ]
+  }
+}
