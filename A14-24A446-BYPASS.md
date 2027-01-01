@@ -24,9 +24,35 @@ kernel R/W. Kernel exploit side is already covered by
 | GPU firmware | `com.apple.AGXG13P`, `AGXFirmwareKextG13PRTBuddy` | same |
 | `SPTMArgs` | — | `0xfffffff007c52470` (from `'SPTM load address: %p\n'` at `0xfffffff00a19fda8`) |
 
-Both builds are SPTM devices by `DOEnvironmentManager.isSPTM`'s own test: the
-device tree memory map carries both `SPTM` and `TXM`. So Dopamine asks for a
-`PPL`-type module and reports "Bypassing SPTM".
+Both builds are SPTM devices: 27.0.1 ships `Firmware/sptm.t8101.release.im4p`
+and `Firmware/txm.iphoneos.release.im4p`, and Dopamine asks for a `PPL`-type
+module on them, which is why `SPTMBypass` is the module this device needs.
+The static `DeviceTree.d53gap.im4p` cannot be used to confirm it: the
+`MemoryMapReserved-0…15` entries are all zero and the payload contains no
+`SPTM` string at all (only `txm` in three device names). iBoot fills that map in
+at boot, so SPTM presence has to be read from the firmware set or from
+`DOEnvironmentManager` on the device, not from this file.
+
+### Device tree: the A14 GPU aperture
+
+`DeviceTree.d53gap.im4p` is an Apple flat ADT stream, not an FDT blob; it is
+decoded by `tools/adt/parse.py`. Its `pmap-io-ranges` property is the kernel's
+list of device apertures, 80 records of 24 bytes each. The entries that matter
+for the bypass:
+
+| address | size | end | tag |
+| --- | --- | --- | --- |
+| `0x206000000` | `0x50000` | `0x206050000` | `DENY` |
+| `0x206110000` | `0x2f0000` | `0x206400000` | `DENY` |
+| `0x620000000` | `0x20000000` | `0x640000000` | `PCIe` |
+| `0x640000000` | `0x40000000` | `0x680000000` | `PCIe` |
+
+The G13 firmware registry page is the page the A13 module uses,
+`0x206050000` — exactly the first GPU aperture's end, which is why the same
+address is the right first guess on A14. The 32 MB scan window
+(`0x205000000 … 0x207000000`) covers both GPU windows, so a registry that moved
+inside either one is still found. Which page holds the registry is decided by
+the GPU firmware at boot, so it stays a runtime lookup.
 
 The SPTM delta between the two builds is what `SPTM-BYPASS-ANALYSIS.md` C1/C2
 hang on; the GPU-firmware path in this chain does not depend on it, because it
@@ -71,6 +97,6 @@ into the firmware shellcode.
 Right now it is a form. It becomes evidence with two device runs: the table
 filled from `gfx_g13_report()` on each, and the four verification steps with
 their outcomes. Nothing in the bypass path was derived from a device — the
-registry address is the A13 one and the firmware window is decoded at runtime —
-so this table is the only place those numbers will ever be checked against
-reality.
+registry address is the A13 one (corroborated by the A14 aperture ending on the
+same page) and the firmware window is decoded at runtime — so this table is the
+only place those numbers will ever be checked against reality.

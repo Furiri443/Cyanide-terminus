@@ -172,7 +172,7 @@ original PTE and closes the framebuffer connection.
 
 | symptom | cause | action |
 | --- | --- | --- |
-| `no G13 firmware registry` | A14 registry is not at `0x206050000` and not within the scanned 32 MB | widen `GFX_SCAN_BASE`/`GFX_SCAN_SIZE`; confirm the GPU carveout from `DeviceTree.d53gap.im4p` |
+| `no G13 firmware registry` | A14 registry is not at `0x206050000` and not within the scanned 32 MB | the GPU aperture is `0x206000000 + 0x50000` and `0x206110000 + 0x2f0000` (§7 item 2), so widen `GFX_SCAN_BASE`/`GFX_SCAN_SIZE` to cover a registry placed anywhere in those windows |
 | `unique firmware virtual base` fails (`fits != 1`) | the firmware on 27.x relocated its data segment, or the transposed decode is wrong for this build | dump the four registry fields and compare against the A13 layout |
 | `patchfinder did not find the TTBR1 load path` | firmware generation changed between G13 builds | anchor on `msr TTBR1_EL1` alone and walk forward |
 | `the GPU never installed the PTE` | display never re-read TTBR1 | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires at 1 s |
@@ -208,9 +208,25 @@ They are listed here so the first on-device run is read correctly.
    above at all.
 2. **The GPU registry address on A14.** `0x206050000` is the A13 address, tried
    first and then scanned for over 32 MB. The DeviceTree for `d53g` is an Apple
-   flat ADT stream in the extracted IPSW (`.work/dt-d53g.dtb`, not FDT), and its
-   record framing is not resolved, so the carveout was not read out statically.
-   If the scan misses, that is the next thing to finish.
+   flat ADT stream, not FDT, and it is now decoded
+   (`tools/adt/parse.py`, `.work/dt-d53g.dtb`). Its `pmap-io-ranges` list — the
+   kernel's device apertures — contains two `DENY` windows where the GPU
+   registers live on A14:
+
+   | aperture | size | ends at |
+   | --- | --- | --- |
+   | `0x620000000` | `0x20000000` | PCIe |
+   | `0x640000000` | `0x40000000` | PCIe |
+   | `0x206000000` | `0x50000` | `0x206050000` |
+   | `0x206110000` | `0x2f0000` | `0x206400000` |
+
+   The A13 registry page sits exactly at the end of the first GPU window, and the
+   A14 window ends on the same address, so `0x206050000` is the correct first
+   guess for A14 as well and the 32 MB scan around it covers both windows. What
+   the DeviceTree cannot say is *which page inside/after the aperture* holds the
+   firmware registry, because the registry is written by the GPU firmware at
+   boot, not by the device tree. That is still the runtime scan's job.
+
 3. **That the port compiles.** No iOS toolchain on this host, and the Dopamine
    fork's Actions are not running, so the framework target has only been
    syntax-checked (`tools/syntaxcheck/check.py` in the Cyanide tree: real clang

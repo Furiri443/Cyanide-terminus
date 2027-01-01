@@ -141,6 +141,26 @@ python tools/sptm/presence.py --needles-file tools/sptm/needles-820.txt \
 
 `SPTM-BYPASS-ANALYSIS.md` is the analysis this workflow exists to regenerate.
 
+## Device tree
+
+`Firmware/DeviceTree.d53gap.im4p` is not an FDT blob: it is an Apple flat ADT
+stream, so `dtc` and `libfdt` cannot read it, and everything the chain needs
+from it (the GPU aperture, `pmap-io-ranges`) had been assumed. `tools/adt/parse.py`
+decodes it and validates itself by requiring the parse to consume the payload to
+the byte:
+
+```sh
+python tools/adt/parse.py .work/dt-d53g.dtb --check
+python tools/adt/parse.py .work/dt-d53g.dtb --pmap --min-address 0x200000000
+python tools/adt/parse.py .work/dt-d53g.dtb --regions --min-address 0x200000000
+python tools/adt/parse.py .work/dt-d53g.dtb --pairs --find reg
+```
+
+`--pmap` is the one that answered the A14 question: the GPU register apertures
+are `0x206000000 + 0x50000` and `0x206110000 + 0x2f0000`, and the A13 firmware
+registry page `0x206050000` is the first window's end — see
+`SPTM-JAILBREAK-CHAIN.md` §7 item 2.
+
 ## Chain sources that are not part of the app build
 
 Two files in this chain never reach the IPA: `Cyanide/kexploit/terminus_dopamine.c`
