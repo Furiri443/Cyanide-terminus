@@ -385,6 +385,8 @@ class StubCoverage(unittest.TestCase):
         without anyone noticing that the compiler-free check has stopped
         reaching the file that uses it.
         """
+        if not os.path.isdir(MODULE):
+            raise unittest.SkipTest("the Dopamine checkout is not next to this one")
         missing = []
         for name in sorted(os.listdir(MODULE)):
             if not name.endswith((".c", ".h")):
