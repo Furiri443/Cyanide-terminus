@@ -1,0 +1,88 @@
+name: Kernelcache profiles
+
+# A device profile is a page of addresses - `scratch_base`, the trace ring, the
+# bulk read and write bases, every firmware descriptor - and the exploit writes
+# to what they name. The tests that run on every push check that the numbers
+# agree with each other; this job checks them against the kernelcache they were
+# derived from, which is the only thing that can say whether a base is the
+# segment it claims to be.
+#
+# Only the `Firmware/kernelcache.release.<product>` member is fetched, through
+# HTTP range requests against the IPSW's central directory: about 20 MB, against
+# a 7 GB archive. The member is an IM4P around an LZFSE stream, and the digest a
+# profile carries is of the decoded Mach-O, so one fetch answers for every device
+# that ships the same kernel - iPhone13,1/2/3/4 on 24A446 are one file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: ProductType whose IPSW to slice
+        default: iPhone13,2
+        required: false
+      builds:
+        description: Space-separated build ids
+        default: "24A446"
+        required: false
+  schedule:
+    - cron: "0 7 * * 1"
+  push:
+    paths:
+      - "tools/terminus/device_profiles/**"
+      - "tools/terminus/validate_profile.py"
+      - "tools/terminus/fetch_kernelcache.py"
+      - "tools/terminus/gen_kernel_manifest.py"
+      - ".github/workflows/kernelcache-profiles.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernelcache-profiles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  profiles:
+    name: Profiles against their kernelcache
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # LZFSE is the only native dependency: the kernelcache member's payload.
+      - name: Install the LZFSE decoder
+        run: python -m pip install --upgrade pip lzfse
+
+      - name: Every profile agrees with itself
+        # The same sweep the unit tests do, in one line and with the count: a
+        # job that proves one build's addresses is no use if the arithmetic
+        # checks have already stopped running.
+        run: python tools/terminus/validate_profile.py --all --quiet
+
+      - name: Every profile agrees with the kernelcache it names
+        env:
+          MACHINE: ${{ inputs.machine || 'iPhone13,2' }}
+          BUILDS: ${{ inputs.builds || '24A446' }}
+        run: |
+          set -eu
+          python tools/terminus/fetch_kernelcache.py \
+            --machine "$MACHINE" \
+            --build $BUILDS \
+            --require \
+            --out "$RUNNER_TEMP/kernelcache" \
+            --json > "$RUNNER_TEMP/report.json"
+          python - "$RUNNER_TEMP/report.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          rows = json.load(open(sys.argv[1]))
+          print("| build | kernelcache | images | profiles proven |")
+          print("| --- | --- | --- | --- |")
+          for row in rows:
+              print(f"| {row['build']} | `{row['sha256'][:16]}...` | "
+                    f"{row['images']} | {', '.join(row['profiles']) or 'none'} |")
+          PY
