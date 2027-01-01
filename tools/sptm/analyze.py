@@ -369,6 +369,124 @@ def cmd_xref(args):
     return 0
 
 
+def _engine():
+    """A capstone decoder that keeps going past words it will not decode.
+
+    `skipdata` is not cosmetic: without it the decoder stops at the first
+    unknown word - 2048 instructions in, on 24A446 - and the rest of `__text`
+    is invisible. Every count below would then be wrong in a silent way.
+    """
+    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+    md = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
+    md.skipdata = True
+    md.detail = False
+    return md
+
+
+def _scan_text(macho):
+    """Decode `__text` once, yielding (instruction, owning function start).
+
+    The monitor carries no `LC_SYMTAB` and no `LC_FUNCTION_STARTS`, so a
+    function start is recovered from the prologue: every non-leaf body opens
+    with `pacibsp`. That is enough to attribute a `bl` to a function.
+    """
+    text = macho.text
+    blob = macho.read(text.addr, text.size)
+    owner = None
+    for insn in _engine().disasm(blob, text.addr):
+        if insn.mnemonic == "pacibsp":
+            owner = insn.address
+        yield insn, owner
+
+
+def cmd_global(args):
+    """Read and write references to one address, with the function that makes them.
+
+    A monitor global is reached as `adrp <page>` then `[reg, #off]`, so the pair
+    has to be resolved. The page map is cleared at every prologue: a register is
+    not carried across a function boundary, and holding one there invents
+    references that do not exist.
+    """
+    macho = MachO(load_bytes(args.macho))
+    target = int(args.address, 0)
+    pages = {}
+    hits = []
+    for insn, owner in _scan_text(macho):
+        if insn.mnemonic == "pacibsp":
+            pages.clear()
+            continue
+        if insn.mnemonic == "adrp":
+            try:
+                register, page = insn.op_str.split(",")
+                pages[register.strip()] = int(page.split("#")[1], 0)
+            except (ValueError, IndexError):
+                pass
+            continue
+        if "[" not in insn.op_str:
+            continue
+        try:
+            base, rest = insn.op_str.split("[", 1)
+            operands = rest.rstrip("]").split(",")
+            register = operands[0].strip()
+            offset = int(operands[1].strip().lstrip("#"), 0) if len(operands) > 1 else 0
+        except (ValueError, IndexError):
+            continue
+        page = pages.get(register)
+        if page is None or page + offset != target:
+            continue
+        access = "write" if insn.mnemonic.startswith("str") else "read"
+        hits.append((insn.address, access, insn.mnemonic, insn.op_str, owner))
+
+    writes = sum(1 for hit in hits if hit[1] == "write")
+    print(f"{len(hits)} reference(s) to 0x{target:016x} "
+          f"({writes} write, {len(hits) - writes} read)")
+    for address, access, mnemonic, operands, owner in hits:
+        where = f"function 0x{owner:016x}" if owner else "before any prologue"
+        print(f"  {access:<5s} 0x{address:016x}  {mnemonic:<6s} {operands:<26s} {where}")
+    return 0
+
+
+def cmd_callers(args):
+    """Who calls one address, and what runs when the call returns.
+
+    The second half answers a question the first cannot: whether a call can
+    return at all. A diagnostic that ends in `brk` leaves its call site followed
+    by whatever the compiler placed next, so a site whose successor is another
+    function's prologue is a call that never comes back.
+    """
+    macho = MachO(load_bytes(args.macho))
+    target = int(args.address, 0)
+    decoded = list(_scan_text(macho))
+    sites = []
+    for index, (insn, owner) in enumerate(decoded):
+        if insn.mnemonic != "bl":
+            continue
+        try:
+            destination = int(insn.op_str.lstrip("#"), 16)
+        except ValueError:
+            continue
+        if destination == target:
+            sites.append((insn.address, owner, decoded[index + 1:index + 1 + args.after]))
+
+    print(f"{len(sites)} call site(s) for 0x{target:016x}")
+    if not sites:
+        print("  none: this address is reached indirectly, or is not a function")
+        return 0
+    returning = 0
+    for address, owner, following in sites:
+        where = f"function 0x{owner:016x}" if owner else "?"
+        if following and following[0][0].mnemonic not in ("pacibsp", "bti"):
+            returning += 1
+        call = f"0x{address:016x}  in {where}"
+        print(f"  {call}")
+        for insn, _ in following:
+            print(f"        {insn.mnemonic:<9s} {insn.op_str}")
+    if args.after:
+        print(f"{returning}/{len(sites)} call site(s) resume into ordinary code; "
+              f"the rest resume into a prologue, i.e. the call does not return")
+    return 0
+
+
 def cmd_disasm(args):
     try:
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
@@ -652,6 +770,19 @@ def main(argv=None):
     p.add_argument("macho")
     p.add_argument("needle")
     p.set_defaults(func=cmd_xref)
+
+    p = sub.add_parser("global")
+    p.add_argument("macho")
+    p.add_argument("address", help="address of the global, e.g. 0xfffffff0270905e0")
+    p.set_defaults(func=cmd_global)
+
+    p = sub.add_parser("callers")
+    p.add_argument("macho")
+    p.add_argument("address", help="function address, e.g. 0xfffffff0270be1b8")
+    p.add_argument("--after", type=int, default=0,
+                   help="instructions to show after each call (3 answers "
+                        "whether the callee returns)")
+    p.set_defaults(func=cmd_callers)
 
     p = sub.add_parser("disasm")
     p.add_argument("macho")

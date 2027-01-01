@@ -77,13 +77,55 @@ does not execute in SPTM at all.
 | DART compatible | `dart,t8020` (at `0x143ec`, with `page-size`, `diag-config`) |
 | DART nodes | 20, incl. `dart-ane`, `dart-isp`, `dart-disp0`, `dart-jpeg0`, `dart-aop`, `dart-sep`, `dart-sio` |
 | GPU mapper | `iommu-mapper,gfx` (separate from `iommu-parent`) |
-| AMCC lock groups | `amcc-ctrr-a`..`d`, phandles `0xc`..`0xf` |
+| AMCC nodes | `amcc` + `amcc-ctrr-a`..`d` under `/chosen/lock-regs`; phandle only, no aperture property (see below) |
 | SART | `sart,coastguard`, `sart-ans`, `sart-power-reg-offset` |
 
 The monitor compiles exactly one DMA implementation, T8020, and the A14 device
 tree declares the same one. So the DART endpoints SPTM validates are *this
 SoC's* DART, and the GPU reaches memory through the DART stream that
 `iommu-mapper,gfx` describes - not through a path the monitor never sees.
+
+### The CTRR lock groups are never configured on this SoC (measured)
+
+The third enforcement point in §7.1 - CTRR lock groups - does not exist on A14,
+and this is measured on both sides rather than inferred from the absence of a
+halt.
+
+The monitor side. One byte, `0xfffffff0270905e0`, gates the whole family, and
+only `sptm_determine_kernel_ctrr` (`0xfffffff0270b2488`) writes it, from
+`/chosen/kernel-ctrr-to-be-enabled`:
+
+```
+0x…0b25e0  b.ne 0x…0b2628    ; absent -> strb wzr (flag 0)
+0x…0b25f8  cmp  w8, #0       ; value 0 == "do not enable CTRR"
+0x…0b25fc  cset w9, eq       ; -> flag 1, which every consumer tests
+0x…0b2604  strb w9, [x10, #0x5e0]
+```
+
+`ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) wants
+`/chosen/lock-regs` → child `amcc` → `aperture-count` (one u32), and the family
+also wants `aperture-phys-addr`, `plane-count`, `stride`, `lock-type`,
+`lock-group`, `memcache-enable`, `early-memcache-enable` and
+`force-flush-offset`. Every one of those failures prints through
+`0xfffffff0270ee4a0` → `0xfffffff0270ee178`, and that function has no `retab` in
+its body — it ends in `brk #1`. A monitor reaching the resolver with a tree that
+is missing `aperture-count` *stops*, it does not fall back.
+
+The device tree side. None of those nine strings occurs anywhere in the
+255,496-byte decoded `DeviceTree.d53gap.adt`. `lock-regs`, `amcc` and
+`amcc-ctrr-a`..`d` are six nodes, each carrying a phandle and nothing else.
+
+Together: the resolver cannot run on A14 without halting the platform, A14 boots,
+so it never runs; `sptm_determine_kernel_ctrr` has no caller in the text and is
+entered through the SPTM dispatch table, so the whole description is EL1-driven
+and on A14 nothing asks. So `ctrr_map_lock_group` has no configured group to
+consult, and a write is not refused for belonging to the wrong one.
+
+This changes what prediction 2 below can show. It cannot show "the frame is in a
+lock group that refuses EL1"; the frame is in no lock group. What it shows is
+whether the map call and the monitor-owned IOMMU are the whole story — which is
+the model's first and third rows, and the stronger result if it holds.
+
 
 ### What the monitor does not do (derived, see SPTM-BYPASS-ANALYSIS.md §7)
 
@@ -108,7 +150,7 @@ it says which part.
 | # | prediction | how it is observed | in the code | if it contradicts |
 | --- | --- | --- | --- | --- |
 | 1 | `gfx_g13_report()` finds the registry marker inside `0x205000000…0x207000000` on both devices, at *different* physical addresses (firmware is slid per boot) | `registry` / `marker` / `source` / `mapped` rows, two boots | `gfx_find_registry()` — the board hint span first, then the carveout window, skipping the `DENY` apertures | the A13 page `0x206050000` is not the A14 convention; widen the window before touching anything else |
-| 2 | an EL1 store to a page-table frame SPTM has locked is refused, while the same store from the GPU stream lands | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA | `sptm_bypass_verify_papt()`; the GPU stream is named by the probe (`gpu` / `dart` rows) | if the EL1 store also succeeds, the frame is not in a CTRR lock group at all: the GPU path is unnecessary for that frame and the bypass is a plain kernel write |
+| 2 | an EL1 store to a page-table frame is refused *only* because that frame was never put in a lock group — i.e. the map call plus the monitor-owned IOMMU are the entire barrier on A14 | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA, and the `ctrr groups` row of the environment probe | `sptm_bypass_verify_papt()`; `gfx_g13_report_environment()` prints the group count it derives | if the EL1 store also succeeds, no barrier was crossed and the bypass is a plain kernel write; if it faults while the group count reads 0, something configures groups that this analysis has not found, and the monitor must be re-read from `ctrr_map_lock_group` outward |
 | 3 | an installed PTE stays installed | `state … pte live` after the first write, then again after a fault storm | `gfx_g13_pte_live()` gates `sptm_bypass_init()` twice and is re-checked by every `gfx_g13_write()` | if it reverts, §7 is wrong about revalidation and the monitor must be re-read before any further work |
 | 4 | `libjailbreak_physrw_pte_init` returns 0 on 24A5390f and on 24A446 with the same code path | step 2, both builds | unchanged chain step | a build-dependent failure means the difference is in the kernel side, not the monitor: check `A14-24A5390F-VALIDATION.md` offsets first |
 | 5 | the DART ordering test panics on 27.0.1 and not on beta 4 | `SET_SMMU_WINDOW` / `DISABLE_TRANSLATION` sequence, both devices | not in the code: a deliberate-fault experiment, run by hand | a beta-4 panic contradicts the derived surface (the two violation names are absent in 820.0.16); record the panic string and stop |

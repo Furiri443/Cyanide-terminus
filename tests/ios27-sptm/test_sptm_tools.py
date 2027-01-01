@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/sptm"))
@@ -350,6 +351,88 @@ class PipelineRun(unittest.TestCase):
             diff = (out / "diff-24A5390f-vs-24A446.md").read_text(encoding="utf-8")
             self.assertIn("SPTM-820.0.16 -> SPTM-820.0.22", diff)
             self.assertNotIn("rewritten code: 0 bytes", diff)
+
+
+PACIBSP = 0xD503237F
+
+
+def enc_ldrb(rt, rn, imm12):
+    return 0x39400000 | (imm12 << 10) | (rn << 5) | rt
+
+
+def enc_strb(rt, rn, imm12):
+    return 0x39000000 | (imm12 << 10) | (rn << 5) | rt
+
+
+def enc_bl(pc, target):
+    return 0x94000000 | (((target - pc) >> 2) & 0x03FFFFFF)
+
+
+class GlobalAndCallers(unittest.TestCase):
+    """The two commands the CTRR finding rests on, over a known fixture.
+
+    `global` answers "does anything but this function write the flag", and
+    `callers` answers "can this call return at all" - which is how the monitor's
+    fatal diagnostics were told apart from ordinary logging. Both were read off
+    a real binary first; these fixtures keep them honest.
+    """
+
+    GATE = BASE + 0x5E0
+
+    def write(self, words):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = pathlib.Path(directory.name, "gate.bin")
+        path.write_bytes(build_macho(words))
+        return path
+
+    def run_tool(self, argv):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            self.assertEqual(analyze.main(argv), 0)
+        return buffer.getvalue()
+
+    def gate_fixture(self, after_call):
+        text = BASE + TEXT_OFF
+        return self.write([
+            enc_adrp(8, text + 0x00, self.GATE),
+            enc_ldrb(8, 8, 0x5E0),
+            enc_adrp(9, text + 0x08, self.GATE),
+            enc_strb(31, 9, 0x5E0),
+            PACIBSP,
+            enc_bl(text + 0x14, text + 0x20),
+            after_call,
+            RET,
+            NOP, NOP, NOP,
+            RET,
+        ])
+
+    def test_a_flag_byte_shows_one_reader_and_one_writer(self):
+        path = self.gate_fixture(PACIBSP)
+        out = self.run_tool(["global", str(path), hex(self.GATE)])
+        self.assertIn("2 reference(s)", out)
+        self.assertIn("(1 write, 1 read)", out)
+        self.assertIn("read  0x", out)
+        self.assertIn("write 0x", out)
+
+    def test_a_call_followed_by_a_prologue_does_not_return(self):
+        path = self.gate_fixture(PACIBSP)
+        out = self.run_tool(["callers", str(path), hex(BASE + TEXT_OFF + 0x20),
+                             "--after", "1"])
+        self.assertIn("1 call site(s)", out)
+        self.assertIn("0/1 call site(s) resume into ordinary code", out)
+
+    def test_a_call_followed_by_code_returns(self):
+        path = self.gate_fixture(NOP)
+        out = self.run_tool(["callers", str(path), hex(BASE + TEXT_OFF + 0x20),
+                             "--after", "1"])
+        self.assertIn("1/1 call site(s) resume into ordinary code", out)
+
+    def test_an_address_with_no_direct_caller_says_so(self):
+        path = self.gate_fixture(PACIBSP)
+        out = self.run_tool(["callers", str(path), hex(BASE + TEXT_OFF + 0x30)])
+        self.assertIn("0 call site(s)", out)
+        self.assertIn("reached indirectly", out)
 
 
 if __name__ == "__main__":

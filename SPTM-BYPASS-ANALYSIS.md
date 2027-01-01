@@ -549,6 +549,55 @@ resulting physical address. Recorded rather than ranked: its reachability
 depends on which of the 40 function ids call it, and that call-graph is the
 next thing to derive, not something this pass established.
 
+### 7.8 The CTRR lock groups are not configured on A14 - measured, not assumed
+
+7.6 recorded `amcc-ctrr-a`..`d` as device-tree facts. Reading the monitor's own
+CTRR code against that tree closes the model's third enforcement point (the
+lock groups), and closes it in the useful direction.
+
+The whole CTRR family is gated by one byte, `0xfffffff0270905e0` (24A446), and
+only `sptm_determine_kernel_ctrr` (`0xfffffff0270b2488`) writes it, from
+`/chosen/kernel-ctrr-to-be-enabled`:
+
+```
+0x…0b25e0  b.ne 0x…0b2628      ; property absent -> strb wzr, flag 0
+0x…0b25f8  cmp  w8, #0         ; value 0 == "do not enable"
+0x…0b25fc  cset w9, eq         ; -> flag 1
+0x…0b2604  strb w9, [x10, #0x5e0]
+```
+
+`ctrr_dt_get_memcache_enable_status`, the raw AMCC register reader and
+`ctrr_amcc_find_lock_group_data` all start `ldrb w8, [x8, #0x5e0]; tbnz -> skip`,
+so flag 1 is the only thing that stops them.
+
+`ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) then requires, in order:
+`/chosen/lock-regs`, its child `amcc`, and `aperture-count` as one u32; the rest
+of the family wants `aperture-phys-addr`, `plane-count`, `stride`, `lock-type`,
+`lock-group`, `memcache-enable`, `early-memcache-enable`, `force-flush-offset`.
+
+None of those nine strings occurs anywhere in the 255,496-byte decoded
+`DeviceTree.d53gap.adt` - a byte scan, so no parse is involved - while
+`lock-regs`, `amcc` and `amcc-ctrr-a`..`d` are six nodes carrying a phandle and
+nothing else. And the diagnostics are not soft: every one of them reaches
+`0xfffffff0270ee4a0` → `0xfffffff0270ee178`, a formatter with no `retab` in its
+body that ends in `brk #1`. Reaching the resolver with this tree would halt the
+platform.
+
+A14 boots, so the resolver never runs. Its callers are the CTRR family itself,
+and the family's entry, `sptm_determine_kernel_ctrr`, has no caller in the text
+at all - it is dispatched from EL1 through the SPTM table. The lock-group
+description is therefore read on demand, and on A14 nothing asks.
+
+That is the model's third enforcement point retired for this SoC: no lock group
+is configured, so no lock group can refuse a write, and `ctrr_map_lock_group`
+has nothing to consult. What remains between an EL1 primitive and a physical
+write is the map call (which the chain avoids by not making it) and the
+monitor-owned IOMMU (C1). Note the corollary that keeps this honest: it is a
+property of *this* device tree, so it must be re-checked per build and per
+machine - `24A5390f` and `d53pap` are the two that matter next, and the scan is
+cheap enough to run for every build the CI already fetches.
+
+
 ## 8. Where this hooks into the existing port
 
 The kernel-side work in this repo is independent of everything above: the
