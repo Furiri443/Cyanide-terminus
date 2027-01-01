@@ -251,11 +251,15 @@ mechanism to look at, not a bug that has been demonstrated.
 
 ### C1. T8020 DART translation state - highest value
 
-Reachable: `SPTM_DISPATCH_TABLE_T8020_DART_XNU` is registered on A14, giving
-XNU `SPTM_T8020_DART_INIT / MAP / MAP_TABLE / UNMAP / UNMAP_TABLE /
-ENABLE_TRANSLATION / DISABLE_TRANSLATION / POWERUP / POWERDOWN / CLEAR_ERR /
-CLEAR_PERF_INTERRUPTS / CLEAR_ALL_INTERRUPTS / QUERY_TLB / SET_SMMU_WINDOW /
-CLEAR_SMMU_ERR / CLEAR_SMMU_PERF_INTERRUPTS`. Present and callable in beta 4.
+Reachable: the T8101 build compiles `t8020dart.c` and carries
+`IOMMU_ID_DART_T8020` plus the `dart,t8020` compatible string, and its dispatch
+table id, `SPTM_DISPATCH_TABLE_T8020_DART_XNU`, is one of the 17 table ids in
+every build. Behind it sit `SPTM_T8020_DART_INIT / MAP / MAP_TABLE / UNMAP /
+UNMAP_TABLE / ENABLE_TRANSLATION / DISABLE_TRANSLATION / POWERUP / POWERDOWN /
+CLEAR_ERR / CLEAR_PERF_INTERRUPTS / CLEAR_ALL_INTERRUPTS / QUERY_TLB /
+SET_SMMU_WINDOW / CLEAR_SMMU_ERR / CLEAR_SMMU_PERF_INTERRUPTS`, all present in
+beta 4. Which instances are actually registered comes from the device tree,
+but the driver and the entry points are there in 820.0.16.
 
 Changed after beta 4: the two new violations are a read-modify-write race on
 the `PAGE_SIZE`/write-disable bit (`PS_WR_DIS_RACE`) and a stream whose
@@ -343,9 +347,10 @@ rewrites in those two deltas after `sptm_hib_begin`.
 
 Why it is last among the reachable ones: it is a small, self-contained index
 check that has been revised twice, which usually means the fix is a bounds
-predicate rather than a design change. Worth a look because an out-of-range
-SURT index lands in `__LAST.__pinst`, i.e. directly in the monitor's
-translation tables, but the opportunity is narrow.
+predicate rather than a design change. It is worth a look because the SURT
+table is monitor state rather than a caller-supplied buffer, so an escaped
+index writes monitor-owned memory with an offset the caller chose - but the
+opportunity is narrow.
 
 ### C5. Not a beta-4 target: `REMAP_REGION_RNX`
 
