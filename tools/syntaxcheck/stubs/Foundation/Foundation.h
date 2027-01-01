@@ -167,7 +167,17 @@ extern NSURLResourceKey const NSURLIsExcludedFromBackupKey;
                   attributes:(NSDictionary *)attributes
                        error:(out NSError **)error;
 - (BOOL)removeItemAtURL:(NSURL *)url error:(out NSError **)error;
-- (BOOL)copyItemAtPath:(NSString *)source toURL:(NSURL *)destination error:(out NSError **)error;
+// Foundation's four copy/move pairs, named the way Foundation names them. This
+// stub declared -copyItemAtPath:toURL:error: for a while, which is not a method
+// in any SDK -- and because the stub declared it, `check.py` stayed green while
+// xcodebuild failed on the same line. A stub that invents API is worse than no
+// stub: it is a check that cannot fail.
+- (BOOL)copyItemAtPath:(NSString *)source toPath:(NSString *)destination
+                 error:(out NSError **)error;
+- (BOOL)copyItemAtURL:(NSURL *)source toURL:(NSURL *)destination error:(out NSError **)error;
+- (BOOL)moveItemAtPath:(NSString *)source toPath:(NSString *)destination
+                 error:(out NSError **)error;
+- (BOOL)moveItemAtURL:(NSURL *)source toURL:(NSURL *)destination error:(out NSError **)error;
 - (BOOL)fileExistsAtPath:(NSString *)path;
 @end
 
