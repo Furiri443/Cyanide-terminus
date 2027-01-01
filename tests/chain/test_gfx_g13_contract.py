@@ -211,6 +211,46 @@ class PersistenceGate(unittest.TestCase):
         self.assertLess(verify, publish)
 
 
+class WindowIdentity(unittest.TestCase):
+    """The window must be proven to expose *this* mapping, not a descriptor.
+
+    A page table is made of level-3 descriptors, so "the value read back looks
+    like a PTE" is satisfied by every page table on the device. The panic on
+    24A446 is what that costs: an address that was computed, believed, and used
+    as a write target. The window is now proven by identity - the same qword,
+    read through the kernel's direct map on one side and through the alias on
+    the other - and the adoption path proves it describes the mapping instead of
+    proving its shape.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_entry_is_read_through_the_direct_map_before_the_patch(self):
+        body = function_body(self.source, "gfx_build_tables")
+        self.assertIsNotNone(body)
+        self.assertIn("info->window_entry = kread64(phystokv(mapping_pte))", body)
+
+    def test_the_entry_has_to_describe_the_mapping(self):
+        body = function_body(self.source, "gfx_build_tables")
+        self.assertIsNotNone(body)
+        self.assertIn("kvtophys(info->target_rw_mapping)", body)
+        self.assertIn("GFX_TTE_PA_MASK", body)
+
+    def test_install_compares_the_window_with_that_value(self):
+        body = function_body(self.source, "gfx_g13_install")
+        self.assertIsNotNone(body)
+        self.assertIn("gGfx.orig_pte != gGfx.info.window_entry", body)
+        # The old shape test is gone: a live descriptor is not evidence.
+        self.assertNotIn("pa_bits", body)
+
+    def test_adoption_requires_the_descriptor_to_describe_the_mapping(self):
+        body = function_body(self.source, "gfx_g13_write")
+        self.assertIsNotNone(body)
+        self.assertIn("describes", body)
+        self.assertIn("kvtophys(gGfx.info.target_rw_mapping)", body)
+
+
 class Teardown(unittest.TestCase):
     def setUp(self):
         self.source = read(GFX_C)
