@@ -24,6 +24,14 @@ sys.path.insert(0, os.path.join(REPO, "tools", "panic"))
 
 import map as panmap  # noqa: E402
 
+try:
+    import capstone  # noqa: F401
+    HAVE_CAPSTONE = True
+except ImportError:  # the reader's binary layout is testable without it
+    HAVE_CAPSTONE = False
+
+needs_capstone = unittest.skipUnless(HAVE_CAPSTONE, "capstone is not installed")
+
 MH_MAGIC_64 = 0xFEEDFACF
 MH_FILESET = 12
 LC_SEGMENT_64 = 0x19
@@ -186,6 +194,7 @@ class LayoutTests(Fixture):
             self.cache.read(FIRST + 0x800000, 4)
 
 
+@needs_capstone
 class DisassemblyTests(Fixture):
     def test_addresses_are_static_and_the_word_is_the_faulting_one(self):
         insns = self.cache.disasm(FIRST + 0x10, count=1)
@@ -266,6 +275,8 @@ class CommandLineTests(Fixture):
         return code, out.getvalue()
 
     def test_slide_can_come_from_the_flag(self):
+        if not HAVE_CAPSTONE:
+            self.skipTest("capstone is not installed")
         code, out = self.run_main(["--kernelcache", self.path, "--slide", "0x1000",
                                    hex(FIRST + 0x1000 + 0x1000)])
         self.assertEqual(code, 0)
@@ -276,6 +287,8 @@ class CommandLineTests(Fixture):
             self.run_main(["--kernelcache", self.path, hex(FIRST)])
 
     def test_naming_a_runtime_address_applies_the_slide(self):
+        if not HAVE_CAPSTONE:
+            self.skipTest("capstone is not installed")
         code, out = self.run_main(["--kernelcache", self.path, "--slide", "0x1000",
                                    "--strings", hex(FIRST + 0x04 + 0x1000)])
         self.assertEqual(code, 0)
