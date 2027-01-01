@@ -366,11 +366,16 @@ derived against 27.3.1 is not carried backwards: on 27.0 beta 4 / 27.0 /
   kernel read/write primitive on a live iPhone13,2/13,3 running 24A5390f, plus
   a 27.0.1 device for the differential check (does it panic there and not on
   beta 4). Neither is available in this workspace.
-- The monitor's own page tables are in `__LAST.__pinst`
-  (`0xfffffff0270f0000` for 27.0+; beta 4 `__exc` sits at
-  `0xfffffff0270ec000`). Any candidate that claims a write into monitor memory
-  should be cross-checked against that mapping before it is believed - a
-  "write" that lands in unused `__LATE_CONST` proves nothing.
+- Where a claimed write lands has to be checked, not assumed. The image has 13
+  sections in every build and none of them is the monitor's translation
+  tables: `__LAST.__pinst` is a 12-byte marker (`0xfffffff0270f0000` in beta 4,
+  `0xfffffff0270f4000` from 27.0 GM on) and the tables are built into
+  boot-reserved frames at run time. The ranges a primitive can meaningfully be
+  aimed at are `__TEXT_EXEC.__text` (`0xfffffff027094000` in beta 4,
+  `0xfffffff027098000` from 27.0 GM on, 345,680 / 354,132 bytes) and
+  `__BOOTDATA.__data` (`0xfffffff027108000` / `0xfffffff02710c000`, 0x18000
+  bytes). A "write" that lands in `__LATE_CONST.__late_const` or
+  `__TEXT.__cstring` proves nothing.
 - Absence of a string in beta 4 is absence of a *subsystem*, as with CPUTrace.
   Reading it as a removed check inverts the conclusion: beta 4 has less
   monitor surface, not a weaker version of the 27.0 surface.
