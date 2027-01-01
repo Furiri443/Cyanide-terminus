@@ -478,7 +478,8 @@ The monitor enforces through three mechanisms, none of which is per-access:
 1. **CTRR lock groups** - `amcc-ctrr-a`..`d` (phandles `0xc`..`0xf` in the A14
    device tree), locked at boot (`ctrr_lock_boot`, `CTRR-A already enabled!`),
    with `assert_ctrr_group_region_unlocked` guarding later use. This is
-   hardware region protection, decided once.
+   hardware region protection, decided once. See 7.8: on A14 the description
+   these depend on is never read, so this mechanism does not come up at all.
 2. **The call-gated map API** - 17 of the 40 EL1-callable ids can add, remove
    or restate a mapping; each validates what it is handed, and nothing
    re-validates afterwards.
@@ -572,16 +573,23 @@ so flag 1 is the only thing that stops them.
 
 `ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) then requires, in order:
 `/chosen/lock-regs`, its child `amcc`, and `aperture-count` as one u32; the rest
-of the family wants `aperture-phys-addr`, `plane-count`, `stride`, `lock-type`,
-`lock-group`, `memcache-enable`, `early-memcache-enable`, `force-flush-offset`.
+of the family wants `aperture-*`, `plane-count`, `plane-stride`, `cache-status`,
+`lock-type`, `lock-group`, `memcache-enable`, `early-memcache-enable`,
+`force-flush-offset`.
 
-None of those nine strings occurs anywhere in the 255,496-byte decoded
+Two of those names were inferred from strings in an earlier pass and are wrong:
+the resolver asks for `plane-stride`, not `stride`, and `cache-status`, not
+`memcache-enable`. The decompilation (§7.9) settles it because each name is a
+literal argument rather than a nearby string.
+
+None of the twelve properties occurs anywhere in the 255,496-byte decoded
 `DeviceTree.d53gap.adt` - a byte scan, so no parse is involved - while
 `lock-regs`, `amcc` and `amcc-ctrr-a`..`d` are six nodes carrying a phandle and
-nothing else. And the diagnostics are not soft: every one of them reaches
-`0xfffffff0270ee4a0` → `0xfffffff0270ee178`, a formatter with no `retab` in its
-body that ends in `brk #1`. Reaching the resolver with this tree would halt the
-platform.
+nothing else. The scan is not blind to properties that are present: the SART
+family, which does run on A14, shows `sart-version` and `sart-ans`. And the
+diagnostics are not soft: every one of them reaches `0xfffffff0270ee4a0` →
+`0xfffffff0270ee178`, a formatter with no `retab` in its body that ends in
+`brk #1`. Reaching the resolver with this tree would halt the platform.
 
 A14 boots, so the resolver never runs. Its callers are the CTRR family itself,
 and the family's entry, `sptm_determine_kernel_ctrr`, has no caller in the text
@@ -596,6 +604,62 @@ monitor-owned IOMMU (C1). Note the corollary that keeps this honest: it is a
 property of *this* device tree, so it must be re-checked per build and per
 machine - `24A5390f` and `d53pap` are the two that matter next, and the scan is
 cheap enough to run for every build the CI already fetches.
+
+### 7.9 The same conclusion from decompiled C
+
+Everything in 7.8 came from disassembly. It is worth having a second reader,
+because the argument leans on instruction ordering and on which of two branches
+writes the flag. `IPSW-DFF-RS` runs `dff.rea` on a Linux runner - the only host
+in reach whose Ghidra has a native decompiler - and it resolves the string
+references itself, since the stripped import has none to report.
+
+Six needles, six traced, seven functions. `sptm_determine_kernel_ctrr` comes back
+as:
+
+```c
+iVar8 = DTFindProperty(local_68, "kernel-ctrr-to-be-enabled", &local_70, &local_78, ...);
+if (iVar8 != 1) goto LAB_fffffff0270b2628;
+if ((int)local_78 != 4) {
+    FUN_fffffff0270ee4a0("%s: unexpected size %xu for bool property 'kernel-ctrr-to-be-enabled'");
+}
+DAT_fffffff0270905e0 = *local_70 == 0;
+if (*local_70 == 0) {
+    DAT_fffffff027090499 = 7;
+    DAT_fffffff02709049a = 0xd;
+}
+...
+LAB_fffffff0270b2628:
+DAT_fffffff0270905e0 = false;
+```
+
+Three things this adds to the derivation. The gate is the expression `value == 0`
+in one instruction, so "0 means do not enable" is read rather than deduced. A
+malformed property is fatal even though an absent one is not - which is the
+distinction that lets A14 boot with the property missing. And the disable path
+also writes `7` and `0xd` to `0xfffffff027090499`/`…049a`: state that exists
+only when the kernel has said not to enable CTRR, so those two bytes are a second
+witness to the same decision, observable on device.
+
+`ctrr_amcc_find_lock_group_data` comes back as a short function whose shape is
+the most useful part: a latch guard, then five fatal lookups.
+
+```c
+if ((DAT_fffffff0270f9158 & 1) != 0) { return; }
+iVar2 = DTFindNode(gDeviceTree, 0, "/chosen/lock-regs", &local_60);
+if (iVar2 != 1) { FUN_fffffff0270ee4a0("%s: /chosen/lock-regs not found"); }
+```
+
+with `/* WARNING: Subroutine does not return */` attached to every one of them by
+the decompiler - an independent statement of 7.8's fatal-diagnostics claim that
+did not come from `brk #1` hunting. The latch is worth noting on its own: a
+second call is a no-op, so the failure, if it happened, would happen on the first
+call after boot and only once.
+
+Neither reader changes the conclusion, which is what makes the cross-check worth
+recording: the model's third enforcement point is retired on A14, and what
+remains is the first and third rows of §7.3 - the call gate the chain avoids by
+not making the call, and the monitor-owned IOMMU that §7.4 says is a device-tree
+question rather than a monitor-logic one.
 
 
 ## 8. Where this hooks into the existing port

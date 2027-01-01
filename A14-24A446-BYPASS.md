@@ -102,18 +102,31 @@ only `sptm_determine_kernel_ctrr` (`0xfffffff0270b2488`) writes it, from
 0x…0b2604  strb w9, [x10, #0x5e0]
 ```
 
-`ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) wants
-`/chosen/lock-regs` → child `amcc` → `aperture-count` (one u32), and the family
-also wants `aperture-phys-addr`, `plane-count`, `stride`, `lock-type`,
-`lock-group`, `memcache-enable`, `early-memcache-enable` and
-`force-flush-offset`. Every one of those failures prints through
-`0xfffffff0270ee4a0` → `0xfffffff0270ee178`, and that function has no `retab` in
-its body — it ends in `brk #1`. A monitor reaching the resolver with a tree that
-is missing `aperture-count` *stops*, it does not fall back.
+and when that path is taken the monitor also writes `7` and `0xd` to
+`0xfffffff027090499`/`…049a`, so the decision leaves a second trace: those two
+bytes are set only when the kernel has said not to enable CTRR, and they are
+readable from EL1 if the mapping is available. A device that reports 0 at
+`0xfffffff0270905e0` should report `7`/`0xd` there.
 
-The device tree side. None of those nine strings occurs anywhere in the
+`ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) wants
+`/chosen/lock-regs` → child `amcc` → `aperture-count` (one u32), then
+`aperture-size`, `plane-count`, `plane-stride`, `aperture-phys-addr` and
+`cache-status`; the memcache half of the family wants `memcache-enable`,
+`early-memcache-enable`, `force-flush-offset`, `lock-type` and `lock-group`.
+Every one of those failures prints through `0xfffffff0270ee4a0` →
+`0xfffffff0270ee178`, and that function has no `retab` in its body — it ends in
+`brk #1`. A monitor reaching the resolver with a tree that is missing
+`aperture-count` *stops*, it does not fall back.
+
+The names in that list are read off the function's decompilation rather than
+guessed from adjacent strings, which corrected two of them: the resolver asks for
+`plane-stride` and `cache-status`, not `stride` and `memcache-enable`.
+
+The device tree side. None of the twelve properties occurs anywhere in the
 255,496-byte decoded `DeviceTree.d53gap.adt`. `lock-regs`, `amcc` and
-`amcc-ctrr-a`..`d` are six nodes, each carrying a phandle and nothing else.
+`amcc-ctrr-a`..`d` are six nodes, each carrying a phandle and nothing else. The
+scan does find properties that are present — `sart-version` and `sart-ans` in the
+family that does run here — so the zeros are the tree's, not the tool's.
 
 Together: the resolver cannot run on A14 without halting the platform, A14 boots,
 so it never runs; `sptm_determine_kernel_ctrr` has no caller in the text and is
