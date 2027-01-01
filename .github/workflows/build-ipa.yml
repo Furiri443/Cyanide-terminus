@@ -1,0 +1,308 @@
+name: Build IPA
+
+# Builds the unsigned arm64e Release IPA with Xcode on a macOS runner, checks
+# that the artifact is sane, and (on a tag or on request) attaches it to a
+# GitHub Release. Versioning, source.json and the in-app changelog stay owned by
+# scripts/release.sh for maintainers; this workflow is the reproducible build
+# and the CI gate for the IPA itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Attach the IPA to a GitHub Release"
+        type: boolean
+        default: false
+      tag:
+        description: "Release tag (empty = v<CFBundleShortVersionString>)"
+        type: string
+        default: ""
+      notes:
+        description: "Extra Markdown for the release body"
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+      - "beta-*"
+  pull_request:
+    paths:
+      - "Cyanide/**"
+      - "CyanideControls/**"
+      - "Cyanide.xcodeproj/**"
+      - "scripts/**"
+      - "vphone-assets/**"
+      - "build.sh"
+      - ".github/workflows/build-ipa.yml"
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Cyanide is an iOS 27 app and the project was last upgraded by Xcode 26.2.
+  # scripts/sdk-stamp.sh lifts the shipped SDK field to 27.1 after linking, so
+  # the exact Xcode matters less than this floor.
+  MIN_XCODE: "26.0"
+  # The IPA installs from 17.0 (main.m sends Cyanide 1.x users away) and only
+  # runs on iOS 27.0-27.2.1, which kexploit/os_version_gate.h enforces.
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  ARCHS: "arm64e"
+  CONFIG: "Release"
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      bundle_version: ${{ steps.meta.outputs.bundle_version }}
+      sha256: ${{ steps.meta.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # gen-changelog.sh and release-notes.sh read tags and commit ranges.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -euo pipefail
+          version_at_least() {
+            [ "$2" = "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" ]
+          }
+          best_path=""
+          best_version=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            version="$(/usr/bin/defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
+            [ -n "$version" ] || continue
+            if [ -z "$best_version" ] || version_at_least "$best_version" "$version"; then
+              best_path="$app"
+              best_version="$version"
+            fi
+          done
+          if [ -z "$best_path" ]; then
+            echo "::error::no Xcode in /Applications on this runner"
+            exit 1
+          fi
+          echo "==> selecting $best_path ($best_version)"
+          sudo xcode-select --switch "$best_path"
+          xcodebuild -version
+
+          if ! version_at_least "$MIN_XCODE" "$best_version"; then
+            echo "::error::Xcode $best_version is older than the required $MIN_XCODE"
+            exit 1
+          fi
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "==> iPhoneOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt 26 ]; then
+            echo "::error::iPhoneOS SDK $sdk is too old for the iOS 27 sources"
+            exit 1
+          fi
+          echo "==> Xcode $best_version with iPhoneOS SDK $sdk is usable"
+
+      - name: Build the Release IPA
+        run: ./build.sh
+
+      - name: Verify the packaged IPA
+        id: meta
+        run: |
+          set -euo pipefail
+          version_at_least() {
+            [ "$2" = "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" ]
+          }
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
+
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Cyanide.app"
+          BIN="$APP/Cyanide"
+          [ -d "$APP" ] || { echo "::error::$APP was not produced"; exit 1; }
+          [ -x "$BIN" ] || { echo "::error::$BIN is missing or not executable"; exit 1; }
+
+          VERSION="$(plist CFBundleShortVersionString "$APP/Info.plist")"
+          BUILD_VERSION="$(plist CFBundleVersion "$APP/Info.plist")"
+          BUNDLE_ID="$(plist CFBundleIdentifier "$APP/Info.plist")"
+          MIN_OS="$(plist MinimumOSVersion "$APP/Info.plist")"
+          IPA="build/Cyanide-${VERSION}.ipa"
+          [ -f "$IPA" ] || { echo "::error::expected $IPA"; exit 1; }
+          echo "==> version $VERSION ($BUILD_VERSION), bundle $BUNDLE_ID, minimum iOS $MIN_OS"
+
+          # Release has to be one arm64e slice: an arm64 slice has no PAC, and
+          # every measured exploit / RemoteCall timing came from arm64e.
+          ARCHS_BUILT="$(lipo -archs "$BIN")"
+          echo "==> binary archs: $ARCHS_BUILT"
+          case " $ARCHS_BUILT " in
+            *" arm64e "*) ;;
+            *) echo "::error::the binary has no arm64e slice"; exit 1 ;;
+          esac
+          case " $ARCHS_BUILT " in
+            *" arm64 "*) echo "::error::the binary carries a plain arm64 slice (fat build)"; exit 1 ;;
+          esac
+
+          # sdk-stamp.sh runs inside build.sh; fail if it silently did nothing.
+          BUILD_FIELDS="$(xcrun vtool -show-build "$BIN")"
+          SDK_FIELD="$(echo "$BUILD_FIELDS" | awk '$1 == "sdk" { print $2 }' | sort -u | tr '\n' ' ')"
+          MINOS_FIELD="$(echo "$BUILD_FIELDS" | awk '$1 == "minos" { print $2 }' | sort -u | tr '\n' ' ')"
+          echo "==> vtool sdk=$SDK_FIELD minos=$MINOS_FIELD"
+          [ -n "$SDK_FIELD" ] || { echo "::error::vtool reported no sdk field"; exit 1; }
+          [ -n "$MINOS_FIELD" ] || { echo "::error::vtool reported no minos field"; exit 1; }
+          for slice_sdk in $SDK_FIELD; do
+            version_at_least 27.1 "$slice_sdk" || {
+              echo "::error::sdk $slice_sdk is below the 27.1 stamp"; exit 1; }
+          done
+          for slice_minos in $MINOS_FIELD; do
+            version_at_least 17.0 "$slice_minos" || {
+              echo "::error::minos $slice_minos is below iOS 17.0"; exit 1; }
+          done
+          echo "==> SDK stamp and minimum iOS are correct"
+
+          # Nothing may be signed: the IPA ships unsigned for AltStore /
+          # SideStore / TrollStore / Sideloadly, which sign on install.
+          if [ -n "$(find "$APP" \( -name _CodeSignature -o -name embedded.mobileprovision \) -print -quit)" ]; then
+            echo "::error::the app contains a signature or a provisioning profile"
+            exit 1
+          fi
+          # build.sh scrubs these before zipping; a regression would ship kernel
+          # addresses to every user.
+          if [ -n "$(find "$APP" \( -name '*.ips' -o -name 'chain-*.log' \) -print -quit)" ]; then
+            echo "::error::the app still carries panic dumps or chain logs"
+            exit 1
+          fi
+
+          # The embedded "What's New" data has to name this version, and the
+          # extension has to sit in Payload/ like the app.
+          CHANGELOG_TOP="$(plist 0:version "$APP/Changelog.plist")"
+          [ "$CHANGELOG_TOP" = "$VERSION" ] || {
+            echo "::error::Changelog.plist starts at $CHANGELOG_TOP, expected $VERSION"; exit 1; }
+          LISTING="$(unzip -l "$IPA" | awk '{ print $4 }')"
+          echo "$LISTING" | grep -qx 'Payload/Cyanide.app/Cyanide' || {
+            echo "::error::Payload/Cyanide.app/Cyanide is missing from the IPA"; exit 1; }
+          echo "$LISTING" | grep -q '^Payload/Cyanide.app/PlugIns/CyanideControls.appex/CyanideControls$' || {
+            echo "::error::the CyanideControls extension is missing from the IPA"; exit 1; }
+
+          mkdir -p dist
+          cp "$IPA" "dist/Cyanide-${VERSION}.ipa"
+          ( cd dist && shasum -a 256 "Cyanide-${VERSION}.ipa" | tee SHA256SUMS.txt )
+          {
+            echo "version: $VERSION"
+            echo "bundle_version: $BUILD_VERSION"
+            echo "bundle_identifier: $BUNDLE_ID"
+            echo "minimum_ios: $MIN_OS"
+            echo "archs: $ARCHS_BUILT"
+            echo "sdk: $SDK_FIELD"
+            echo "minos: $MINOS_FIELD"
+            echo "configuration: $CONFIG"
+            echo "deployment_target: $IPHONEOS_DEPLOYMENT_TARGET"
+            echo "xcode: $(xcodebuild -version | head -n 1 | cut -d' ' -f2)"
+            echo "iphoneos_sdk: $(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "macos: $(sw_vers -productVersion)"
+            echo "runner: $RUNNER_OS $RUNNER_ARCH"
+            echo "commit: $GITHUB_SHA"
+            echo "ref: $GITHUB_REF"
+            echo "size_bytes: $(wc -c < "$IPA" | tr -d ' ')"
+            echo "signed: no"
+          } > dist/build-info.txt
+          cat dist/build-info.txt
+
+          SHA256="$(cut -d ' ' -f 1 dist/SHA256SUMS.txt)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize
+        run: |
+          {
+            echo "### Cyanide IPA"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | \`${{ steps.meta.outputs.version }}\` (${{ steps.meta.outputs.bundle_version }}) |"
+            echo "| SHA-256 | \`${{ steps.meta.outputs.sha256 }}\` |"
+            echo "| Build | \`$CONFIG\`, $ARCHS, unsigned |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyanide-ipa-${{ steps.meta.outputs.version }}
+          path: |
+            dist/Cyanide-*.ipa
+            dist/SHA256SUMS.txt
+            dist/build-info.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cyanide-ipa-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Attach the IPA to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          TAG_INPUT: ${{ inputs.tag }}
+          NOTES_INPUT: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          tag="${TAG_INPUT:-}"
+          if [ -z "$tag" ]; then
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+              tag="$GITHUB_REF_NAME"
+            else
+              tag="v${VERSION}"
+            fi
+          fi
+          echo "==> tag $tag"
+
+          {
+            echo "Unsigned IPA for sideloading (AltStore, SideStore, TrollStore, Sideloadly)."
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | \`$VERSION\` |"
+            echo "| SHA-256 | \`$SHA256\` |"
+            echo "| Build | Release, arm64e, unsigned |"
+            echo "| Minimum iOS | 17.0 (runs on 27.0-27.2.1 only) |"
+            echo
+            echo '```'
+            cat dist/build-info.txt
+            echo '```'
+            if [ -n "${NOTES_INPUT:-}" ]; then
+              echo
+              echo "$NOTES_INPUT"
+            fi
+          } > notes.md
+          cat notes.md
+
+          assets=()
+          while IFS= read -r file; do assets+=("$file"); done < <(
+            ls dist/Cyanide-*.ipa dist/SHA256SUMS.txt dist/build-info.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "==> release $tag exists: replacing its assets"
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            echo "==> creating release $tag"
+            gh release create "$tag" "${assets[@]}" \
+              --title "Cyanide ${VERSION}" \
+              --notes-file notes.md
+          fi
+          gh release view "$tag" --json url,assets \
+            --jq '"release \(.url)", (.assets[] | "  \(.name) \(.size) bytes")'

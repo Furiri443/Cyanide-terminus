@@ -1,4 +1,4 @@
-name: Windows CI
+name: CI
 
 on:
   push:
@@ -6,7 +6,9 @@ on:
 
 jobs:
   windows-tests:
+    name: Windows (toolchain-free tests)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -19,3 +21,40 @@ jobs:
 
       - name: Toolchain-free tests
         run: python tools/ci/run_windows_tests.py
+
+  macos-tests:
+    # The Windows job skips every harness that needs clang, xcrun or bash. This
+    # one runs all of them, plus the two generators the Windows runner cannot
+    # run (gen_support_matrix.py compiles TerminusCyanideOffsetsSupported).
+    name: macOS (full suite)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Tools this suite expects
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          clang --version | head -n 1
+          for tool in ldid otool lipo vtool perl; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "found $tool"
+            else
+              echo "::warning::$tool is missing; harnesses that need it will be skipped"
+            fi
+          done
+
+      - name: Kernel manifest and support matrix match the sources
+        run: |
+          python tools/terminus/gen_kernel_manifest.py --check
+          python tools/terminus/gen_support_matrix.py --check
+
+      - name: Full test suite
+        run: python tools/ci/run_windows_tests.py --all --timeout 300
