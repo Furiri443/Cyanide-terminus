@@ -177,6 +177,7 @@ original PTE and closes the framebuffer connection.
 | `patchfinder did not find the TTBR1 load path` | firmware generation changed between G13 builds | anchor on `msr TTBR1_EL1` alone and walk forward |
 | `the GPU never installed the PTE` | display never re-read TTBR1 | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires at 1 s |
 | `did not read back identically` | the PTE was installed but the window does not alias the L3 table | re-check the `target_gfx_addr` computation against the A13 formula |
+| fault or panic on the first `kwrite64` to the alias | SPTM re-validates EL1 leaf mappings against PAPT at TLB fill; see §7 | this is the one structural unknown in the port — move the *data* store into the firmware (§7) instead of installing a PTE for it |
 
 Fallbacks, ranked in `SPTM-BYPASS-ANALYSIS.md`, if the GPU path does not
 resolve on 27.x: **C1** T8020 DART page-service write-disabled race, **C2**
@@ -186,7 +187,40 @@ UAT/SAPT outer TLB flush verification gap. Both were touched between
 
 ---
 
-## 7. Validation plan
+## 7. What is not proven
+
+Three things this document asserts are engineering judgements, not measurements.
+They are listed here so the first on-device run is read correctly.
+
+1. **Whether SPTM re-validates EL1 leaf mappings at TLB fill.** The whole port
+   rests on the model that the EL1 stage-1 tables stay authoritative for data
+   access once a mapping exists, and that what SPTM guarantees is that the kernel
+   cannot *create* a writable mapping of a page-table frame — which is exactly
+   the step the GPU performs. If instead SPTM checks every fill against PAPT,
+   the first `kwrite64` to the aliased PTE faults and the port is wrong in
+   structure, not in detail. Nothing on this host can settle it: `momentarius`
+   and `Titan` both ran on PPL devices, not SPTM ones, so neither is evidence.
+   The fallback is to keep the GPU doing the writing: the same patched TTBR1
+   path can be given a "copy N bytes from the firmware's spare page to physical
+   address X" shellcode instead of a single `str x8, [x9]`, making
+   `physwritebuf` a firmware copy rather than a PTE install. That is slower per
+   write and needs a signalling channel, but it does not depend on the model
+   above at all.
+2. **The GPU registry address on A14.** `0x206050000` is the A13 address, tried
+   first and then scanned for over 32 MB. The DeviceTree for `d53g` is an Apple
+   flat ADT stream in the extracted IPSW (`.work/dt-d53g.dtb`, not FDT), and its
+   record framing is not resolved, so the carveout was not read out statically.
+   If the scan misses, that is the next thing to finish.
+3. **That the port compiles.** No iOS toolchain on this host, and the Dopamine
+   fork's Actions are not running, so the framework target has only been
+   syntax-checked (`tools/syntaxcheck/check.py` in the Cyanide tree: real clang
+   `-fsyntax-only`, or libclang, against stub headers). That rules out typos and
+   type errors; it cannot catch a wrong struct offset, a missing framework in
+   `project.pbxproj`, or a link error. First real build on a Mac will.
+
+---
+
+## 8. Validation plan
 
 No A14/27.x hardware is attached, so the port is validated in two steps that
 each isolate a different unknown.
