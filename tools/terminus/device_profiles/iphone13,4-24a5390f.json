@@ -118,6 +118,7 @@
   "imported_from": "Ping-2o/ios-offsets-db",
   "kernel_sha256": "f62b260917eaddac060254fc4f6cadd79fd4213d2ed596dcc72a7f2dbdd3bf1f",
   "machine": "iPhone13,4",
+  "remotecall": "KRWDuoRemoteCallTarget24A5390fH13Phone13_3",
   "runtime_validated": false,
   "schema": 1,
   "source": "unknown source; imported from profiles/terminus/device_profiles/iphone13,4-24a5390f.json",

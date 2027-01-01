@@ -123,6 +123,26 @@ static BOOL KRWIsIPad17_3Beta(void) {
         strcmp(build, "24A5390f") == 0;
 }
 
+/* iPhone 12 family (iPhone13,1-13,4) on iOS 27.0 beta 4 (24A5390f).
+ * The two-map zero_h18 carrier is rejected at program load (ANE code 6,
+ * 0x10004) on this beta build, as on iPad17,3 / 24A5390f. Use the generic
+ * one-map zero carrier and accept a completed load. */
+static BOOL KRWIsA14Phone13Beta24A5390f(void) {
+    char machine[32] = {0};
+    char build[32] = {0};
+    size_t machineSize = sizeof(machine);
+    size_t buildSize = sizeof(build);
+    if (sysctlbyname("hw.machine", machine, &machineSize, NULL, 0) != 0 ||
+        sysctlbyname("kern.osversion", build, &buildSize, NULL, 0) != 0) {
+        return NO;
+    }
+    if (strcmp(build, "24A5390f") != 0) return NO;
+    return strcmp(machine, "iPhone13,1") == 0 ||
+        strcmp(machine, "iPhone13,2") == 0 ||
+        strcmp(machine, "iPhone13,3") == 0 ||
+        strcmp(machine, "iPhone13,4") == 0;
+}
+
 static void KRWUseTemplates(KRWTarget *target,
                             const KRWTemplate *read,
                             const KRWTemplate *zero) {
@@ -317,6 +337,14 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
                 configured.readCarrierKind = KRWReadCarrierNative;
                 configured.cloneArchitecture = "h13";
                 read = &kReadH13;
+            }
+            if (redirectGeometry && KRWIsA14Phone13Beta24A5390f()) {
+                // 27.0 beta 4 rejects the two-map zero_h18 load on A14/H11
+                // with ANE code 6 (0x10004). Use the verified generic one-map
+                // zero carrier and accept a completed load.
+                configured.zeroMapCount = 1;
+                configured.acceptsCompletedLoad = YES;
+                zero = &kZeroGeneric;
             }
             break;
         case 5:

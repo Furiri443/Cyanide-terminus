@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory() as tmp:
             print("ok  " if ok else "FAIL", m, b, "same as 24A446" if shared else f"not aliased ({got})")
         got_beta = look(m, "24A5390f")
         ok = got_beta in ("unsupported 0", f"{m.lower()}-24A5390f 0")
+        if m in ("iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4"):
+            # The iPhone 12 family has its own exact 24A5390f target, not 24A446.
+            ok = got_beta.startswith(f"{m.lower()}-24A5390f ") and not got_beta.endswith(" 0")
         bad += not ok
         if not ok: print("FAIL", m, "a 27.0 beta must not alias 24A446", got_beta)
         ok = look(m, "24A5999z") == "unsupported 0"

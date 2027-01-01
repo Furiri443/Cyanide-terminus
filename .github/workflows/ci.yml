@@ -1,0 +1,21 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Kernel manifest matches the device profiles
+        run: python tools/terminus/gen_kernel_manifest.py --check
+
+      - name: Toolchain-free tests
+        run: python tools/ci/run_windows_tests.py
