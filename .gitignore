@@ -33,6 +33,10 @@ xcuserdata/
 /CLAUDE.md
 /AGENTS.md
 
+## Python bytecode left behind by the test suite
+__pycache__/
+*.pyc
+
 # CocoaPods
 #
 # We recommend against adding the Pods directory to your .gitignore. However

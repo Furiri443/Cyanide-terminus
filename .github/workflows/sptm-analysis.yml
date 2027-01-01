@@ -1,0 +1,91 @@
+name: SPTM Analysis
+
+# Slices the SPTM monitor out of the IPSWs for one device and reports what
+# changed between builds.  Only the ~190 KB `Firmware/sptm.<soc>.release.im4p`
+# member is fetched, through HTTP range requests, so a run costs microseconds of
+# bandwidth per build instead of an 11 GB IPSW download.
+#
+# Beta builds are not on Apple's CDN; pass them with `local_build`/`local_file`
+# (a path inside the workspace) or run the pipeline locally against the restore
+# folder.  See SPTM-BYPASS-ANALYSIS.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: ProductType to resolve IPSWs for
+        default: iPhone13,2
+        required: false
+      builds:
+        description: Space-separated build ids, oldest first
+        default: 24A437 24A446 24B119 24C101
+        required: false
+      block:
+        description: Diff block size in bytes
+        default: "32"
+        required: false
+      local_build:
+        description: Optional build id to import from a local im4p
+        default: ""
+        required: false
+      local_file:
+        description: Optional path to that sptm.*.im4p
+        default: ""
+        required: false
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sptm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyse:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # LZFSE is the only native dependency; wheels exist for arm64 macOS.
+      - name: Install the LZFSE decoder
+        run: python -m pip install --upgrade pip lzfse
+
+      - name: Slice, decode and diff SPTM
+        env:
+          MACHINE: ${{ inputs.machine || 'iPhone13,2' }}
+          BUILDS: ${{ inputs.builds || '24A437 24A446 24B119 24C101' }}
+          BLOCK: ${{ inputs.block || '32' }}
+          LOCAL_BUILD: ${{ inputs.local_build || '' }}
+          LOCAL_FILE: ${{ inputs.local_file || '' }}
+        run: |
+          set -eu
+          local_args=""
+          if [ -n "$LOCAL_BUILD" ] && [ -n "$LOCAL_FILE" ]; then
+            local_args="--local $LOCAL_BUILD=$LOCAL_FILE"
+          fi
+          python tools/sptm/pipeline.py \
+            --machine "$MACHINE" \
+            --builds $BUILDS \
+            --block "$BLOCK" \
+            $local_args \
+            --out "$RUNNER_TEMP/sptm"
+
+      # Apple's own parser, on Apple's own runner, against ours.
+      - name: Cross-check the Mach-O parse with otool
+        run: python tools/sptm/xcheck.py "$RUNNER_TEMP/sptm"
+
+      - name: Publish the report into the run summary
+        run: cat "$RUNNER_TEMP/sptm/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sptm-report
+          path: ${{ runner.temp }}/sptm
+          if-no-files-found: error

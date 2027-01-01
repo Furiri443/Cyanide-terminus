@@ -1,0 +1,59 @@
+# Symbols that answer "does this build have that check at all".
+#
+# Consumed by `presence.py --needles-file`, and quoted verbatim by
+# SPTM-BYPASS-ANALYSIS.md, so the doc's evidence can be regenerated with one
+# command instead of trusted from prose.  Anything after `#` is a comment.
+#
+# --- baseline: the kernel-facing dispatch and page-table path --------------
+# Present in every build from 27.0 beta 4 on.  Their presence in the oldest
+# column is what shows the delta is *additive*, not a rewrite of this path.
+dispatch_cmd_handler
+validate_dispatch_target
+Invalid hop count in get_callee_state
+Invalid calling_exec_mode
+sptm_map_page
+sptm_map_table
+sptm_disjoint_op
+validate_surt_index
+sptm_validate_io_filters
+sptm_uat_prepare_fw_unmap
+
+# --- 820.0.22 (27.0 GM / 27.0.1): CPUTrace moves into the monitor --------
+# Not present in 27.0 beta 4, so beta 4 cannot reach these checks: the
+# subsystem they protect did not exist yet.
+cputrace_validation.c
+validate_cputrace_va_region_id
+validate_cputrace_pa_buffer
+validate_cputrace_strm_base_id
+sptm_cputrace_va_frame_unlock
+SPTM_CPUTRACE_ENDPOINTID_VA_FRM_LOCK
+SPTM_CPUTRACE_ENDPOINTID_PA_CRV_ADDR
+VIOLATION_CPUTRACE_VA_REGION
+assert '!(region_start & SPTM_PAGE_MASK)' failed.
+assert '!(region_size & SPTM_PAGE_MASK)' failed.
+assert '!__builtin_add_overflow(region_start, region_size, &region_end)' failed.
+assert 'region_size >= SPTM_PAGE_SIZE' failed.
+non-canonical or unaligned output address
+iommu_set_page_pinned_state
+hib_validate_io_buffer_page
+
+# --- 820.40.24 (27.2): UAT/DART synchronisation hardening -----------------
+uat_dekker_gate_lock
+uat_dekkerlock_lock
+uat_sync_outer_tlb_sapt_flush
+UAT Dekker gate acquisition timed out
+UAT Dekker lock acquisition timed out
+iommu_read_refcnt
+Failed to verify TLBI
+verify-gmmu-tlbis-at-sync
+enforce_no_hib_latch
+sptm_allow_vm_isa_internal_guests
+unexpected size %u for property
+
+# --- 820.60.12 (27.3.1): a new region-remap entry point -------------------
+SPTM_FUNCTIONID_REMAP_REGION_RNX
+sptm_remap_region_rnx
+sptm_prepare_region_for_remapping
+PAPT_RANGE_ALLOCATE_BACKWARD cannot coexist with other flags
+no primary range found for requested alias at phys
+reserved VA range must not have a physical address
