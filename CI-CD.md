@@ -140,3 +140,26 @@ python tools/sptm/presence.py --needles-file tools/sptm/needles-820.txt \
 ```
 
 `SPTM-BYPASS-ANALYSIS.md` is the analysis this workflow exists to regenerate.
+
+## Chain sources that are not part of the app build
+
+Two files in this chain never reach the IPA: `Cyanide/kexploit/terminus_dopamine.c`
+(the kernel-exploit seam, empty in the app build because libjailbreak is absent)
+and the Dopamine module in `../Dopamine/Application/Dopamine/Exploits/SPTMBypass/`.
+Neither can be compiled by a runner that only has this repository, so CI parses
+them instead:
+
+```sh
+python tools/syntaxcheck/check.py                  # the seam only
+python tools/syntaxcheck/check.py --module DIR     # seam + gfx_g13.c + sptm_bypass.c
+```
+
+`tools/syntaxcheck/stubs/` holds deliberately minimal Darwin, IOKit and
+libjailbreak declarations; the check runs with `-nostdinc` so nothing from the
+host SDK leaks in, and `--target=arm64e-apple-ios17.0` keeps the pointer model
+and the block syntax honest. On the macOS job it shells out to `clang
+-fsyntax-only`; on Windows it uses libclang through `python -m pip install
+libclang`. It catches syntax errors, undeclared identifiers, wrong argument and
+field types and unclosed blocks. It is not a build: it cannot catch a wrong
+struct offset, a missing framework in the Xcode project, or a link error.
+

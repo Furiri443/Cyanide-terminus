@@ -1,0 +1,210 @@
+# SPTM jailbreak chain: Termius + AGX G13 firmware PPL write
+
+Status: implementation complete, **no on-device validation yet**. This document
+records what the chain is, which numbers are derived rather than assumed, and
+exactly which steps still have to be proven on hardware.
+
+Targets: iPhone13,2 / iPhone13,3 (A14 T8101), iOS 27.0 (24A5390f) and 27.0.1
+(24A446 / 24A437).
+
+---
+
+## 1. Why the chain has two halves
+
+Dopamine's own stack already has every iOS 27 struct offset and every kernel
+symbol patchfinder it needs (`BaseBin/libjailbreak/src/info.c` Darwin 27 block,
+`BaseBin/XPF/src/sptm_txm.c`). That part is not the problem.
+
+The problem is the primitive that `DOJailbreaker` wants before it can continue:
+
+```objc
+// DOJailbreaker.m, doExploitation
+[kernelExploit run];
+jbinfo_initialize_boot_constants();
+libjailbreak_translation_init();
+libjailbreak_IOSurface_primitives_init();
+[pplBypass run];      // must leave an unrestricted physical write behind
+...
+buildPhysRWPrimitive  // physrw_pte, trust cache, launchdhook
+```
+
+On an SPTM device that last step needs a physical write that also reaches pages
+SPTM keeps read-only for EL1: PAPT frames, the TXM trust cache repository,
+`pmap_cs`. A kernel `kwrite` to `phystokv(pa)` does not reach them, and no
+current `EXPLOIT_TYPE_PPL` module covers A14 on iOS 27:
+
+| module | devices | iOS |
+| --- | --- | --- |
+| `dmaFail` | A15–A16 | 15.0 – 16.5.1 |
+| `Titan` | A14–A17 | 16.1 – 17.3.1 |
+| `momentarius` | A12 / A13 | 15.0 – 26.0.1 |
+| **`SPTMBypass`** | **A14** | **27.0 – 27.2.1** |
+
+So the chain is:
+
+| stage | component | where |
+| --- | --- | --- |
+| kernel R/W on A14 / iOS 27 | Termius ANE carrier | `Cyanide/kexploit/terminus_backend.m` |
+| kernel-exploit → libjailbreak seam | `terminus_dopamine.c` | `Cyanide/kexploit/` |
+| SPTM (PPL) bypass | `SPTMBypass` framework | `Dopamine/Application/Dopamine/Exploits/SPTMBypass/` |
+| phys r/w, trust cache, launchdhook | `libjailbreak` | `Dopamine/BaseBin/libjailbreak/` |
+
+---
+
+## 2. The primitive: what the GPU gives us that EL1 does not
+
+The AGX firmware runs with its own TTBR1 and its stores are not checked against
+PAPT permissions. `SPTMBypass` therefore does not attack SPTM at all — it makes
+the GPU install one PTE on our behalf, then takes that PTE over. From then on it
+is ordinary kernel writes.
+
+1. The firmware registry page names the firmware window. Its payload is the
+   firmware text physical address; the info block inside the text page (first
+   qword `0x7777777777777700`) carries the data segment VA bounds and the
+   encoded data / TTBR physical addresses.
+2. We allocate four pages (pipe-buffer trick, so their kernel VAs are known
+   without a `kalloc` hook) and build a fake TTBR1 root: a copy of the
+   firmware's own root with the slot that covers `0xFFFFFFF000000000`
+   (index 7, i.e. offset `0x38`) pointed at our L2, whose single descriptor
+   maps a 32 MB block onto the L3 table that holds the PTE of a page we own.
+3. The firmware's TTBR1 load path is patched so that, after loading our fake
+   TTBR1, it executes `str x8, [x9]` with `x8` = the PTE we want and `x9` = the
+   GPU VA of the target L3 slot. Two instruction streams are written by a
+   copier loop that keeps re-writing them until the GPU has taken the bait
+   (`gfx_write_cachelines_v1` / `_v2`, chosen by firmware flavour).
+4. That PTE repoints the L3 entry of our alias page at the L3 table of our
+   second page. After this, the kernel's mapping of the alias page *is* that L3
+   table.
+5. `target_rw_pte = self_ref_pt_kva + ((target_rw_mapping >> 11) & 0x3FF8)` is
+   now a writable handle on the PTE of `target_rw_mapping`. One `kwrite64` there
+   points that page at any physical page; a TLB flush makes it live.
+6. `gfx_g13_write()` retargets, writes, restores, flushes — and splits writes
+   that cross a page boundary, which the A13 original does not.
+
+The install is verified twice: the PTE must read back exactly as written
+(otherwise the GPU never ran the hook), and `sptm_bypass_verify_papt()` reads an
+L3 page out and writes the identical bytes back through the primitive. That
+second check is a genuine PAPT write — a page SPTM will not let EL1 write — with
+nothing to corrupt: a failure leaves the page exactly as it was.
+
+---
+
+## 3. Derived, not assumed
+
+Everything device-specific is either discovered at runtime or derived from the
+IPSW; nothing is copied across devices.
+
+| quantity | how it is obtained |
+| --- | --- |
+| firmware registry PA | tried at the known G13 address `0x206050000`, then scanned over `0x205000000`+32 MB in 64 KB steps, accepting only a page whose payload decodes into a self-consistent firmware window |
+| firmware text PA | first qword of the registry page, masked to `0xFFFFFFFFE` |
+| firmware virtual base | the unique candidate in `{0xFFFFFF8000000000, 0xFFFFFFF000000000, 0}` that puts both encoded pointers inside `[text_va, data_va)` with `data_va - text_va <= 32 MB`; A13 uses the first, A12 uses `0`, A14 is decided by the constraint |
+| data / TTBR physical | byte-transposed qwords at the encoded offsets, both validated as plausible physical addresses before use |
+| TTBR kernel VA | page-table walk over the *kernel* map (`proc_find(0)` → task → map → pmap), because `phystokv` only covers the linear window |
+| firmware patch flavour | `msr TTBR1_EL1, x0` present ⇒ method 2 (`bfxil` + `mrs SCTLR_EL1` anchors), else method 1 (`cmp x0, #0` followed by a conditional branch) |
+| hook / TTBR1 load / shellcode offsets | patchfind inside the firmware's second text page; shellcode goes to `0x2000`, the firmware's spare page |
+
+Nothing in this path uses a hardcoded kernel offset: `koffsetof(task, map)`,
+`koffsetof(vm_map, pmap)`, `koffsetof(pmap, tte/ttep)`, `koffsetof(vm_map_header,
+first/last)` all come from Dopamine's already-correct iOS 27 struct table, and
+`kconstant(physBase)` from `jbinfo_initialize_boot_constants()`.
+
+Kernel-side facts this relies on, already verified from the extracted IPSWs:
+
+- A14 uses `com.apple.AGXG13P` with `com.apple.AGXFirmwareKextG13PRTBuddy` and
+  `com.apple.AGXFirmwareKextRTBuddy64` in the 24A446 and 24A5390f kernelcache
+  filesets — the same GPU firmware family as A13, which is why the A13
+  patchfinder applies.
+- SPTM version map: 24A5390f → `820.0.16`, 24A437 and 24A446 → `820.0.22`
+  (byte-identical SPTM), 24B119 → `820.40.24`, 24C101 → `820.60.12`.
+- `__TEXT.__cstring` of SPTM sits at `0xfffffff0270048b0` in all four builds;
+  `__LAST.__pinst` is a 12-byte marker at `0xfffffff0270f0000` (beta 4) /
+  `0xfffffff0270f4000` (27.0+), *not* a page table, so nothing in this chain
+  reads it as one.
+
+---
+
+## 4. Build wiring
+
+`SPTMBypass` is a `com.apple.product-type.framework` target in
+`Dopamine/Application/Dopamine.xcodeproj`, modelled on `Titan`:
+
+- sources `sptm_bypass.c`, `gfx_g13.c`; links `libjailbreak.dylib` and
+  `IOKit.framework`, embeds `libjailbreak.dylib`
+- install-name fix-up pass matching `Titan`'s
+- `Info.plist`: `DPExploitType = PPL`, `DPSupportedDevices = [A14]`,
+  `DPSupportedRanges = 27.0 … 27.2.1`,
+  `DPSupportInclude = [24A437, 24A446, 24A5390f]` — the builds Termius has
+  A14 profiles for
+
+The Termius seam (`Cyanide/kexploit/terminus_dopamine.c`) is compiled into the
+kernel-exploit stage. It is guarded by `__has_include(<libjailbreak/primitives.h>)`,
+so the Cyanide app build is unaffected and produces an empty object.
+
+To stand this up, the `Terminus` kernel-exploit target needs Cyanide's backend
+compiled into it — `terminus_backend.m`, `krw.m`, `ksafe.m`, `kutils.m`,
+`offsets.m`, `terminus_proc_lookup.*`, `vnode.m`, `xpaci.m` — plus
+`terminus_dopamine.c`. Because those sources live in a separate repository, add
+them to that target by path rather than copying them; a copy will drift.
+
+---
+
+## 5. Runtime order
+
+1. `Terminus exploit_init` — ANE carrier up, KASLR resolved, `gPrimitives`
+   kread/kwrite and `gSystemInfo.kernelConstant.slide` filled.
+2. `jbinfo_initialize_boot_constants()` — kernel `base`, `physBase`,
+   `physSize`, SPTM/TXM slides; then `libjailbreak_translation_init()` and
+   `libjailbreak_IOSurface_primitives_init()`.
+3. `SPTMBypass exploit_init` — diagnose (read-only), install, verify PAPT
+   write, publish `gPrimitives.physwritebuf`.
+4. `libjailbreak_physrw_pte_init` — the iOS 27 `flush_tlb` workaround in
+   `physrw_pte.c` now has a writer that can actually flush.
+5. Trust cache upload, `launchdhook` injection.
+
+The bypass must run **before** anything that writes page tables, and it must not
+run twice: `gfx_g13_install()` is idempotent, and `gfx_g13_deinit()` restores the
+original PTE and closes the framebuffer connection.
+
+---
+
+## 6. Failure modes
+
+| symptom | cause | action |
+| --- | --- | --- |
+| `no G13 firmware registry` | A14 registry is not at `0x206050000` and not within the scanned 32 MB | widen `GFX_SCAN_BASE`/`GFX_SCAN_SIZE`; confirm the GPU carveout from `DeviceTree.d53gap.im4p` |
+| `unique firmware virtual base` fails (`fits != 1`) | the firmware on 27.x relocated its data segment, or the transposed decode is wrong for this build | dump the four registry fields and compare against the A13 layout |
+| `patchfinder did not find the TTBR1 load path` | firmware generation changed between G13 builds | anchor on `msr TTBR1_EL1` alone and walk forward |
+| `the GPU never installed the PTE` | display never re-read TTBR1 | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires at 1 s |
+| `did not read back identically` | the PTE was installed but the window does not alias the L3 table | re-check the `target_gfx_addr` computation against the A13 formula |
+
+Fallbacks, ranked in `SPTM-BYPASS-ANALYSIS.md`, if the GPU path does not
+resolve on 27.x: **C1** T8020 DART page-service write-disabled race, **C2**
+UAT/SAPT outer TLB flush verification gap. Both were touched between
+`820.0.16` and `820.0.22`, which is exactly the delta between 27.0 beta 4 and
+27.0.1.
+
+---
+
+## 7. Validation plan
+
+No A14/27.x hardware is attached, so the port is validated in two steps that
+each isolate a different unknown.
+
+**Step 1 — prove the refactor on A13.** `SPTMBypass` is a superset of
+`momentarius` and runs on A13/15.0–26.0.1 where `momentarius` is known good.
+Same three offsets, same PTE, same window. If the A13 run reproduces
+`momentarius`, the diagnosis layer, the page-split writer and the PAPT
+verification are all correct, and the only open variables for A14 are the
+registry address and the firmware virtual base.
+
+**Step 2 — A14/27.0.1.** On iPhone13,2/13,3, `gfx_g13_report()` prints the
+registry PA, text PA/VA, data window and the three patchfinder offsets. Those
+numbers should be recorded in `A14-24A446-BYPASS.md` next to the 24A5390f set,
+and cross-checked against a second device of the same build: identical firmware
+PAs across two boots would be surprising and would mean the scan is matching the
+wrong page.
+
+Then, in order: PAPT write verification, `physrw_pte` init, a trust cache upload
+of a known binary, `launchdhook` in a spawned process. Any panic before step 3
+finishes argues for the C1/C2 fallback rather than more surgery on the GPU path.

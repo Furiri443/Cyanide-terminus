@@ -57,5 +57,10 @@ jobs:
           python tools/terminus/gen_kernel_manifest.py --check
           python tools/terminus/gen_support_matrix.py --check
 
+      - name: SPTM chain sources parse
+        # The module and the Termius seam are not part of the app target, so
+        # nothing else here would notice a syntax or type error in them.
+        run: python tools/syntaxcheck/check.py --verbose
+
       - name: Full test suite
         run: python tools/ci/run_windows_tests.py --all --timeout 300
