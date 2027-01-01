@@ -146,6 +146,48 @@ DEPENDENCY_ID = "5B7AC000000000000000B009"
 PROXY_ID = "5B7AC000000000000000B00A"
 EMBED_BUILD_FILE_ID = "5B7AC000000000000000B00B"
 LIBJAILBREAK_BUILD_FILE_ID = "5B7AC000000000000000B00C"
+SCRIPT_PHASE_ID = "5B7AC000000000000000B00D"
+
+# `libjailbreak.dylib` is built with a load command of its own:
+#
+#     LC_ID_DYLIB  @loader_path/libjailbreak.dylib
+#
+# so anything that links it inherits that string. For a framework that is wrong:
+# `@loader_path` is `Dopamine.app/Frameworks/Terminus.framework`, and no dylib
+# lives there. The app keeps its copy at `Dopamine.app/libjailbreak.dylib`, so
+# the name has to be rewritten to reach it -- which every other framework target
+# in this project does with this exact phase, and which Terminus was missing,
+# producing on device:
+#
+#     Library not loaded: @loader_path/libjailbreak.dylib
+#     Reason: tried: '.../Terminus.framework/libjailbreak.dylib' (no such file)
+LINK_PATCH = (
+    'install_name_tool -change \\"@loader_path/libjailbreak.dylib\\" '
+    '\\"@executable_path/libjailbreak.dylib\\" '
+    '\\"$BUILT_PRODUCTS_DIR/$EXECUTABLE_PATH\\"'
+)
+
+
+def script_phase():
+    """The load-path rewrite, as the sibling frameworks declare it."""
+    return (f"\t\t{SCRIPT_PHASE_ID} /* ShellScript */ = {{\n"
+            "\t\t\tisa = PBXShellScriptBuildPhase;\n"
+            "\t\t\talwaysOutOfDate = 1;\n"
+            "\t\t\tbuildActionMask = 2147483647;\n"
+            "\t\t\tfiles = (\n"
+            "\t\t\t);\n"
+            "\t\t\tinputFileListPaths = (\n"
+            "\t\t\t);\n"
+            "\t\t\tinputPaths = (\n"
+            "\t\t\t);\n"
+            "\t\t\toutputFileListPaths = (\n"
+            "\t\t\t);\n"
+            "\t\t\toutputPaths = (\n"
+            "\t\t\t);\n"
+            "\t\t\trunOnlyForDeploymentPostprocessing = 0;\n"
+            "\t\t\tshellPath = /bin/sh;\n"
+            f'\t\t\tshellScript = "{LINK_PATCH}\\n";\n'
+            "\t\t};\n")
 
 
 def build_settings(configuration):
@@ -281,6 +323,7 @@ def snippet():
 				{SOURCES_PHASE_ID} /* Sources */,
 				{FRAMEWORKS_PHASE_ID} /* Frameworks */,
 				{RESOURCES_PHASE_ID} /* Resources */,
+				{SCRIPT_PHASE_ID} /* ShellScript */,
 			);
 			buildRules = (
 			);
@@ -317,6 +360,7 @@ def snippet():
         "sources_phase": source_phase,
         "resources_phase": resource_phase,
         "frameworks_phase": frameworks_phase,
+        "script_phase": script_phase(),
         "target": target,
         "dependency": dependency,
         "proxy": proxy,
@@ -334,6 +378,7 @@ ANCHORS = {
     "sources_phase": "/* Begin PBXSourcesBuildPhase section */\n",
     "resources_phase": "/* Begin PBXResourcesBuildPhase section */\n",
     "frameworks_phase": "/* Begin PBXFrameworksBuildPhase section */\n",
+    "script_phase": "/* Begin PBXShellScriptBuildPhase section */\n",
     "target": "/* Begin PBXNativeTarget section */\n",
     "dependency": "/* Begin PBXTargetDependency section */\n",
     "proxy": "/* Begin PBXContainerItemProxy section */\n",
@@ -379,6 +424,27 @@ def apply(original):
 
 def already_added(original):
     return f"/* {TARGET_NAME} */ = {{\n\t\t\tisa = PBXNativeTarget;" in original
+
+
+def with_script_phase(original):
+    """Add the load-path rewrite to a project whose target predates it.
+
+    The target was first generated with Sources, Frameworks and Resources only,
+    which links libjailbreak.dylib and never rewrites the inherited
+    `@loader_path` name. This is the repair, and it is applied by id so running
+    it twice is a no-op rather than a duplicate object.
+    """
+    if SCRIPT_PHASE_ID in original:
+        return original
+    section = ANCHORS["script_phase"]
+    if original.count(section) != 1:
+        raise SystemExit("the project has no single PBXShellScriptBuildPhase section")
+    out = original.replace(section, section + script_phase())
+    listing_anchor = f"\t\t\t\t{RESOURCES_PHASE_ID} /* Resources */,\n"
+    if out.count(listing_anchor) != 1:
+        raise SystemExit("cannot find the target's buildPhases list")
+    return out.replace(listing_anchor,
+                       listing_anchor + f"\t\t\t\t{SCRIPT_PHASE_ID} /* ShellScript */,\n")
 
 
 def validate(text):
@@ -477,7 +543,26 @@ def main(argv=None):
         return 0
 
     if already_added(original):
-        print("\nthe target is already in the project")
+        if SCRIPT_PHASE_ID in original:
+            print("\nthe target is already in the project")
+            return 0
+        print("\nthe target is in the project but does not rewrite libjailbreak's load path")
+        if args.check:
+            print("run with --write to add the script phase")
+            return 1
+        updated = with_script_phase(original)
+        problems = validate(updated)
+        if problems:
+            print("\nrefusing to write, the result does not validate:", *problems, sep="\n  ")
+            return 1
+        if args.write:
+            write_project(args.project, updated, crlf)
+            print(f"added the load-path phase and wrote {args.project}")
+            return 0
+        diff = difflib.unified_diff(original.splitlines(True), updated.splitlines(True),
+                                    "project.pbxproj", "project.pbxproj (with the phase)")
+        sys.stdout.writelines(diff)
+        print("\n(dry run; pass --write to apply)")
         return 0
 
     if args.check:
