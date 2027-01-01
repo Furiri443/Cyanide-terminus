@@ -25,6 +25,8 @@ kernel R/W. Kernel exploit side is already covered by
 | `__LAST.__pinst` | 12-byte marker at `0xfffffff0270f0000` | `0xfffffff0270f4000` |
 | GPU firmware | `com.apple.AGXG13P`, `AGXFirmwareKextG13PRTBuddy` | same |
 | `SPTMArgs` | — | `0xfffffff007c52470` (from `'SPTM load address: %p\n'` at `0xfffffff00a19fda8`) |
+| CTRR gate byte | `0xfffffff02708c5e0` | `0xfffffff0270905e0` |
+| CTRR decision trace | `0xfffffff02708c499` / `…c49a` | `0xfffffff027090499` / `…049a` |
 
 Both builds are SPTM devices: 27.0.1 ships `Firmware/sptm.t8101.release.im4p`
 and `Firmware/txm.iphoneos.release.im4p`, and Dopamine asks for a `PPL`-type
@@ -111,22 +113,30 @@ readable from EL1 if the mapping is available. A device that reports 0 at
 `ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) wants
 `/chosen/lock-regs` → child `amcc` → `aperture-count` (one u32), then
 `aperture-size`, `plane-count`, `plane-stride`, `aperture-phys-addr` and
-`cache-status`; the memcache half of the family wants `memcache-enable`,
-`early-memcache-enable`, `force-flush-offset`, `lock-type` and `lock-group`.
-Every one of those failures prints through `0xfffffff0270ee4a0` →
-`0xfffffff0270ee178`, and that function has no `retab` in its body — it ends in
-`brk #1`. A monitor reaching the resolver with a tree that is missing
-`aperture-count` *stops*, it does not fall back.
+`cache-status`; then it descends into `amcc-ctrr-a` for the group itself —
+`page-size-shift` (fatal if absent), `lower-limit`, `upper-limit`, `lock`,
+`enable`, `write-disable`. The memcache half of the family wants
+`early-memcache-enable` and `force-flush-offset`. Every one of those fatal lookups
+prints through `0xfffffff0270ee4a0` → `0xfffffff0270ee178`, and that function has
+no `retab` in its body — it ends in `brk #1`. A monitor reaching the resolver with
+a tree that is missing `aperture-count` *stops*, it does not fall back.
 
 The names in that list are read off the function's decompilation rather than
-guessed from adjacent strings, which corrected two of them: the resolver asks for
-`plane-stride` and `cache-status`, not `stride` and `memcache-enable`.
+guessed from adjacent strings, which corrected three of them: the resolver asks
+for `plane-stride`, not `stride`, and `lock-type`/`lock-group`/`memcache-enable`
+are fragments of function names (`ctrr_dt_get_lock_type`, `…_lock_group`,
+`…_memcache_enable_status`), not properties at all.
 
-The device tree side. None of the twelve properties occurs anywhere in the
-255,496-byte decoded `DeviceTree.d53gap.adt`. `lock-regs`, `amcc` and
-`amcc-ctrr-a`..`d` are six nodes, each carrying a phandle and nothing else. The
-scan does find properties that are present — `sart-version` and `sart-ans` in the
-family that does run here — so the zeros are the tree's, not the tool's.
+The device tree side. None of the fifteen names occurs anywhere in the
+255,496-byte decoded `DeviceTree.d53gap.adt`, and that holds for all four A14
+trees in reach — `d53gap`/`d53pap` on both 24A446 and 24A5390f. `lock-regs`,
+`amcc` and `amcc-ctrr-a`..`d` are six nodes, each carrying a phandle and nothing
+else. Two of the names are ordinary English words, so the scan also asks whether
+a hit is a whole name element: `lock` occurs 97 times as bytes and zero times as
+a property, `enable` 57 and zero. The tree does not describe a lock under any
+node. And the scan does find properties that are present — `sart-ans` and
+`sart,coastguard`, in the family that does run here — so the zeros are the
+tree's, not the tool's.
 
 Together: the resolver cannot run on A14 without halting the platform, A14 boots,
 so it never runs; `sptm_determine_kernel_ctrr` has no caller in the text and is
@@ -208,6 +218,12 @@ And the platform probe, printed before any of that (`gfx_g13_report_environment`
 | `dart` class / nodes / compatible | | |
 | `gpu` class / DART ancestor / iommu-mapper | | |
 | `ctrr groups` / `denied apertures` | | |
+| `ctrr gate` at SPTM+`0x5e0`, and the bytes at `…+0x499`/`…+0x49a` | | |
+
+The last row is the decision 7.8 derives, read back from hardware: the gate should
+be `0` and the trace `7`/`0xd` on both builds, at
+`0xfffffff0270905e0` on 24A446 and `0xfffffff02708c5e0` on 24A5390f — the slide
+comes from `sptmSlide`, so print the resolved address rather than the static one.
 
 
 Then, in this order, and stop at the first failure:

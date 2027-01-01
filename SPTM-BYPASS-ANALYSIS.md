@@ -572,21 +572,33 @@ only `sptm_determine_kernel_ctrr` (`0xfffffff0270b2488`) writes it, from
 so flag 1 is the only thing that stops them.
 
 `ctrr_amcc_find_lock_group_data` (`0xfffffff0270be1b8`) then requires, in order:
-`/chosen/lock-regs`, its child `amcc`, and `aperture-count` as one u32; the rest
-of the family wants `aperture-*`, `plane-count`, `plane-stride`, `cache-status`,
-`lock-type`, `lock-group`, `memcache-enable`, `early-memcache-enable`,
-`force-flush-offset`.
+`/chosen/lock-regs`, its child `amcc`, then `aperture-count` as one u32, and the
+rest of the aperture description - `aperture-size`, `plane-count`,
+`plane-stride`, `aperture-phys-addr`, `cache-status`. After that it descends into
+`amcc-ctrr-a` and reads the group itself: `page-size-shift` (fatal if absent),
+then `lower-limit`, `upper-limit`, `lock`, `enable`, `write-disable`. So the
+region the lock would protect is described by `lower-limit`/`upper-limit` - and
+those two go through the default-taking helper, meaning the resolver can finish
+without ever learning a region. The two properties belonging to the memcache half
+are `early-memcache-enable` and `force-flush-offset`.
 
-Two of those names were inferred from strings in an earlier pass and are wrong:
-the resolver asks for `plane-stride`, not `stride`, and `cache-status`, not
-`memcache-enable`. The decompilation (§7.9) settles it because each name is a
-literal argument rather than a nearby string.
+An earlier pass read `lock-type`, `lock-group` and `memcache-enable` out of the
+string table and called them properties. They are fragments of the *function*
+names `ctrr_dt_get_lock_type`, `ctrr_dt_get_lock_group` and
+`ctrr_dt_get_memcache_enable_status`; §7.9 settles it, because in the
+decompilation each property name is a literal argument and the function names are
+just names.
 
-None of the twelve properties occurs anywhere in the 255,496-byte decoded
+None of those fifteen names occurs anywhere in the 255,496-byte decoded
 `DeviceTree.d53gap.adt` - a byte scan, so no parse is involved - while
 `lock-regs`, `amcc` and `amcc-ctrr-a`..`d` are six nodes carrying a phandle and
-nothing else. The scan is not blind to properties that are present: the SART
-family, which does run on A14, shows `sart-version` and `sart-ans`. And the
+nothing else. The scan also asks whether a hit is a whole name element rather
+than a substring, which matters for two of the names: `lock` occurs 97 times in
+the payload as bytes and zero times as a property, `enable` 57 and zero. The tree
+does not describe a lock under any node, not merely under `/chosen/lock-regs`.
+
+The scan is not blind to what is there: `sart-ans` and `sart,coastguard` come
+back as whole elements in the SART family that does run on A14. And the
 diagnostics are not soft: every one of them reaches `0xfffffff0270ee4a0` →
 `0xfffffff0270ee178`, a formatter with no `retab` in its body that ends in
 `brk #1`. Reaching the resolver with this tree would halt the platform.
@@ -600,10 +612,34 @@ That is the model's third enforcement point retired for this SoC: no lock group
 is configured, so no lock group can refuse a write, and `ctrr_map_lock_group`
 has nothing to consult. What remains between an EL1 primitive and a physical
 write is the map call (which the chain avoids by not making it) and the
-monitor-owned IOMMU (C1). Note the corollary that keeps this honest: it is a
-property of *this* device tree, so it must be re-checked per build and per
-machine - `24A5390f` and `d53pap` are the two that matter next, and the scan is
-cheap enough to run for every build the CI already fetches.
+monitor-owned IOMMU (C1).
+
+The corollary that keeps this honest was that it is a property of one device
+tree, so it had to be re-checked per build and per machine. It now has been, for
+the four A14 trees in reach:
+
+| build | machine | tree | CTRR properties |
+| --- | --- | --- | --- |
+| 24A446 | iPhone13,2 | `d53gap`, 255,496 B | none of the 15 |
+| 24A446 | iPhone13,3 | `d53pap`, 255,632 B | none of the 15 |
+| 24A5390f | iPhone13,2 | `d53gap`, 255,500 B | none of the 15 |
+| 24A5390f | iPhone13,3 | `d53pap`, 255,636 B | none of the 15 |
+
+and the monitor side is invariant in the same way. On the port target,
+`24A5390f`, the gate byte is `0xfffffff02708c5e0` - the data section sits
+`0x4000` lower than 24A446's - with the same 2 writes and 5 reads:
+
+```
+$ python tools/sptm/analyze.py disasm .work/sptm/sptm-24A5390f.bin --at 0xfffffff0270ae550
+0x…0ae558  cmp   w8, #0
+0x…0ae55c  cset  w9, eq
+0x…0ae564  strb  w9, [x10, #0x5e0]
+0x…0ae56c  mov   w8, #7
+0x…0ae574  strb  w8, [x9, #0x499]
+0x…0ae578  mov   w8, #0xd
+0x…0ae580  strb  w8, [x9, #0x49a]
+0x…0ae588  strb  wzr, [x8, #0x5e0]   ; absent property
+```
 
 ### 7.9 The same conclusion from decompiled C
 
