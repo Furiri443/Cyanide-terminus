@@ -226,6 +226,29 @@ day while `xcodebuild` failed on that exact line with `no visible @interface for
 'NSFileManager' declares the selector`. A stub that invents API is a check that
 cannot fail.
 
+That rule has a mirror image: a stub that declares *less* than the SDK does
+turns a correct line into a false error. The libjailbreak stubs are a subset —
+`struct kernel_constant_t` there carries the dozen fields the chain uses, the
+real one carries twenty-eight — so `kconstant(kernel_el)` fails against the stub
+and compiles against the fork. When the Dopamine checkout is checked out next to
+this one, the module sources are therefore parsed a second time against
+libjailbreak's own headers:
+
+```sh
+python tools/syntaxcheck/check.py            # both passes, when the tree is there
+python tools/syntaxcheck/check.py --no-real-headers   # stubs only
+```
+
+`libjailbreak_headers()` walks up from the module directory to
+`BaseBin/libjailbreak/src`, copies the headers into a temporary overlay and
+short-circuits `util.h` — the real one reaches `jbclient_xpc.h` → `jbroot.h` →
+`signatures.h` → ChOma → `<mach-o/...>`, a large slice of the SDK, to declare one
+prototype the module uses. Every other header is the fork's own text, so
+`gPrimitives`, `gSystemInfo`, the `kconstant`/`ksymbol`/`koffsetof` macros and
+the pte/translation declarations are checked as they really are. That pass only
+exists on a machine that has both checkouts; on a CI runner with this repository
+alone it is skipped, which is why the stub pass has to stay correct on its own.
+
 ## One file, one producer
 
 The app target uses Xcode's synchronized folder, so every file under `Cyanide/`

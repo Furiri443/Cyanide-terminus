@@ -27,8 +27,10 @@ and then behave differently from what the documents claim.
 
 import os
 import re
+import shutil
 import sys
 import unittest
+import importlib.util
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODULE = os.path.join(os.path.dirname(REPO), "Dopamine", "Application", "Dopamine",
@@ -286,6 +288,52 @@ class DeclaredApi(unittest.TestCase):
             self.assertIn(name, header)
 
 
+class RealHeaders(unittest.TestCase):
+    """The stub declarations are hand-written, so they can disagree with the fork.
+
+    `check.py` therefore parses the module a second time against libjailbreak's
+    real headers. These tests cover the discovery and the overlay, which are the
+    parts that silently stop happening (a walk that misses the Dopamine tree just
+    skips the pass, and the check quietly goes back to stubs only).
+    """
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "syntaxcheck_check", os.path.join(REPO, "tools", "syntaxcheck", "check.py"))
+        self.check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.check)
+        self.module = self.check.MODULE_DEFAULT
+        if not os.path.isdir(self.module):
+            raise unittest.SkipTest("the Dopamine checkout is not next to this one")
+
+    def test_the_forks_headers_are_found_from_the_module_directory(self):
+        found = self.check.libjailbreak_headers(self.module)
+        if found is None:
+            raise unittest.SkipTest("Dopamine is present but libjailbreak is not")
+        self.assertTrue(found.replace("\\", "/").endswith("BaseBin/libjailbreak/src"))
+        # The three the module's contract rests on.
+        for header in ("primitives_external.h", "info.h", "kernel.h"):
+            self.assertTrue(os.path.exists(os.path.join(found, header)), header)
+
+    def test_the_overlay_carries_every_header_but_short_circuits_util(self):
+        found = self.check.libjailbreak_headers(self.module)
+        if found is None:
+            raise unittest.SkipTest("Dopamine is present but libjailbreak is not")
+
+        overlay = self.check.real_header_overlay(found)
+        try:
+            names = set(os.listdir(os.path.join(overlay, "libjailbreak")))
+            real = {name for name in os.listdir(found) if name.endswith(".h")}
+            self.assertEqual(names, real)
+            with open(os.path.join(overlay, "libjailbreak", "util.h"),
+                      encoding="utf-8") as handle:
+                util = handle.read()
+            self.assertIn("proc_self", util)
+            self.assertNotIn("jbroot", util, "the overlay must not pull ChOma back in")
+        finally:
+            shutil.rmtree(overlay, ignore_errors=True)
+
+
 class StubCoverage(unittest.TestCase):
     """`tools/syntaxcheck` cannot check a file whose includes it cannot resolve."""
 
@@ -296,6 +344,11 @@ class StubCoverage(unittest.TestCase):
                 if not os.path.exists(os.path.join(STUBS, include)):
                     missing.append(f"{os.path.basename(path)}: <{include}>")
         self.assertEqual(missing, [], "add the stub file, or the check stops covering these sources")
+
+    def test_the_module_does_not_include_the_wide_util_header_unused(self):
+        """util.h is needed for proc_self in gfx_g13.c and nothing in sptm_bypass.c."""
+        self.assertIn("libjailbreak/util.h", read(GFX_C))
+        self.assertNotIn("libjailbreak/util.h", read(BYPASS_C))
 
 
 if __name__ == "__main__":

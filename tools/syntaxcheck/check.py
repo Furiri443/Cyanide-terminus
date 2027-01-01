@@ -13,10 +13,21 @@ set in `tools/syntaxcheck/stubs`, with every system include replaced
 identifiers, wrong argument and field types, bad struct members, unclosed
 blocks. It does not emit code and does not replace a real build.
 
+The stub declarations are a second risk in their own right: `gPrimitives`,
+`gSystemInfo` and the `kconstant`/`ksymbol`/`koffsetof` macros are written here
+by hand, so a stub that disagrees with the fork's own headers would let a real
+mismatch through. When the Dopamine checkout is present the module sources are
+therefore parsed **a second time against libjailbreak's real headers**
+(`BaseBin/libjailbreak/src/*.h`), copied into a temporary overlay. Only `util.h`
+is short-circuited there: the real one pulls jbclient -> jbroot -> signatures ->
+ChOma -> the whole Mach-O SDK for the sake of one prototype, and the overlay
+keeps that prototype verbatim instead.
+
 Usage:
     python tools/syntaxcheck/check.py                    # seam only
     python tools/syntaxcheck/check.py --module DIR       # seam + module sources
     python tools/syntaxcheck/check.py --verbose          # also print warnings
+    python tools/syntaxcheck/check.py --no-real-headers   # stubs only
     python tools/syntaxcheck/check.py path/to/file.c ... # add a file
 
 On a machine with clang (macOS runners, any Linux with clang) it shells out to
@@ -30,6 +41,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -88,6 +100,50 @@ def targets(args):
     return found
 
 
+# The module uses exactly one thing from libjailbreak's util.h. The real header
+# reaches jbclient_xpc.h -> jbroot.h -> signatures.h -> ChOma -> <mach-o/...>,
+# which is a large slice of the SDK to reproduce for a prototype the overlay can
+# carry verbatim (BaseBin/libjailbreak/src/util.h:25).
+UTIL_H_OVERLAY = """\
+#ifndef OVERLAY_UTIL_H
+#define OVERLAY_UTIL_H
+#include <stdint.h>
+uint64_t proc_self(void);
+void jbinfo_initialize_boot_constants(void);
+#endif
+"""
+
+
+def libjailbreak_headers(module_dir):
+    """The fork's own libjailbreak headers, if this checkout has the Dopamine tree."""
+    path = os.path.abspath(module_dir)
+    for _ in range(6):
+        path = os.path.dirname(path)
+        if not path or path == os.path.dirname(path):
+            break
+        candidate = os.path.join(path, "BaseBin", "libjailbreak", "src")
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def real_header_overlay(source_dir):
+    """Copy libjailbreak's headers into a temp overlay with util.h short-circuited.
+
+    Returns the overlay directory, or None if it could not be built. The caller
+    removes it.
+    """
+    overlay = tempfile.mkdtemp(prefix="syntaxcheck-libjailbreak-")
+    real = os.path.join(overlay, "libjailbreak")
+    os.makedirs(real)
+    for name in sorted(os.listdir(source_dir)):
+        if name.endswith(".h"):
+            shutil.copyfile(os.path.join(source_dir, name), os.path.join(real, name))
+    with open(os.path.join(real, "util.h"), "w", encoding="utf-8") as handle:
+        handle.write(UTIL_H_OVERLAY)
+    return overlay
+
+
 def run_clang(path, includes, verbose):
     args = ["clang", "-fsyntax-only", "-Wall"] + COMMON_ARGS
     for include in includes:
@@ -134,12 +190,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--module", help="directory holding gfx_g13.c and sptm_bypass.c")
     parser.add_argument("--verbose", action="store_true", help="also report warnings")
+    parser.add_argument("--no-real-headers", action="store_true",
+                        help="skip the pass against the fork's real libjailbreak headers")
     parser.add_argument("files", nargs="*", help="extra .c files to check")
     args = parser.parse_args()
 
     sources = targets(args)
     if not sources:
         sys.exit("nothing to check")
+
+    # The second pass needs to know which sources are the module and where the
+    # fork's own headers are.
+    module_dir = args.module or (MODULE_DEFAULT if os.path.isdir(MODULE_DEFAULT) else None)
+    real_includes = []
+    overlay = None
+    if module_dir and not args.no_real_headers:
+        real = libjailbreak_headers(module_dir)
+        if real:
+            overlay = real_header_overlay(real)
+            real_includes = [overlay, real]
+        else:
+            # Not a failure: a runner with this repository alone cannot have the
+            # fork. Say so, because a pass that quietly disappears is worse.
+            print("note: no libjailbreak headers next to the module; stubs only")
 
     have_clang = shutil.which("clang") is not None
     if not have_clang:
@@ -151,23 +224,32 @@ def main():
             if os.path.isdir(candidate):
                 sys.path.insert(0, candidate)
 
-    failed = 0
-    for path, includes in sources:
+    def check(path, includes, label_suffix=""):
         if have_clang:
             errors, lines = run_clang(path, includes, args.verbose)
             if errors is None:
                 errors = 0
-            failed += errors
         else:
             errors, lines = run_libclang(path, includes, args.verbose)
             if errors is None:
                 print(f"== {os.path.basename(path)}: skipped, no compiler and no libclang")
-                continue
-            failed += errors
+                return 0
         label = os.path.relpath(path, REPO) if path.startswith(REPO) else path
-        print(f"== {label}: {len(lines)} diagnostic(s)")
+        print(f"== {label}{label_suffix}: {len(lines)} diagnostic(s)")
         for line in lines:
             print("   " + line)
+        return errors
+
+    failed = 0
+    try:
+        for path, includes in sources:
+            failed += check(path, includes)
+            if real_includes and module_dir and path.startswith(os.path.abspath(module_dir)):
+                failed += check(path, includes + real_includes,
+                                " (against the fork's own libjailbreak headers)")
+    finally:
+        if overlay:
+            shutil.rmtree(overlay, ignore_errors=True)
 
     print()
     if failed:

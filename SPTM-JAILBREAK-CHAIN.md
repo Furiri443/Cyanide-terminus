@@ -333,10 +333,16 @@ They are listed here so the first on-device run is read correctly.
 
 
 3. **That the port compiles.** No iOS toolchain on this host, and the Dopamine
-   fork's Actions are not running, so the framework target has only been
-   syntax-checked (`tools/syntaxcheck/check.py` in the Cyanide tree: real clang
-   `-fsyntax-only`, or libclang, against stub headers). That rules out typos and
-   type errors; it cannot catch a wrong struct offset, a missing framework in
+   fork's Actions are not running, so the framework target has not been built.
+   What it has is two parse passes (`tools/syntaxcheck/check.py` in the Cyanide
+   tree): one against the stub headers, which is all a CI runner with this
+   repository alone can do, and — when the Dopamine checkout sits next to it —
+   one against **libjailbreak's own headers**. The second pass is the one that
+   counts for the contract: `gPrimitives` (the struct the whole chain is built
+   on), `gSystemInfo` and the `kconstant`/`ksymbol`/`koffsetof` macros are then
+   read from the fork's text rather than from a hand-written copy of it, so a
+   field the module names but libjailbreak does not have fails here. It still
+   cannot catch a wrong struct offset at runtime, a missing framework in
    `project.pbxproj`, or a link error. First real build on a Mac will.
 
 ---
