@@ -490,6 +490,20 @@ xcodebuild \
   build
 ```
 
+### CI/CD
+
+GitHub Actions builds the release IPA on a macOS runner and gates it (single
+arm64e slice, SDK 27.1 stamp, minimum iOS 17.0, no signature, no panic dumps,
+`Changelog.plist` on the built version, `Payload/` complete before upload):
+
+```sh
+git tag -a v2.0.13 -m "Cyanide 2.0.13" && git push origin v2.0.13   # builds + publishes
+gh workflow run build-ipa.yml                                       # artifact only
+```
+
+Every push also runs the test suite on Windows and macOS; see [CI-CD.md](CI-CD.md)
+for the gates, the artifact contents and what stays with `scripts/release.sh`.
+
 ## License
 
 Cyanide is licensed under **AGPL-3.0**. See [`LICENSE`](LICENSE).

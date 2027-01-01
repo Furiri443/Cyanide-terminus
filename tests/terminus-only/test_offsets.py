@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Every captured iOS 27 device/build produces the same shared offsets."""
+"""Every captured iOS 27 device/build produces the same shared offsets.
+
+A pair that gains a Duo RemoteCall target takes its thread/task layout from
+that table, because offsets.m reads the same target ("so the two cannot
+disagree"). iPhone13,1-13,4 on 24A5390f therefore record the verified A14
+values (thread_ctid 0x4e0, task_exc_guard 0x5f4) that 24A435/24A437/24A446
+already used, not the A13 fallback placeholder (0x4d8 / 0x5ec).
+"""
 import json
 import tempfile
 from offset_harness import ROOT, compile_offsets, values

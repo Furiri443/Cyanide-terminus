@@ -1,0 +1,107 @@
+# CI/CD
+
+Two workflows run on GitHub Actions. Nothing here needs a Mac in the loop: the
+tests are static Python, and the IPA is built on a GitHub-hosted macOS runner.
+
+| Workflow | File | Runs on | Does |
+| --- | --- | --- | --- |
+| **CI** | `.github/workflows/ci.yml` | every push and pull request | Windows job: kernel manifest + toolchain-free tests. macOS job: the harnesses that need clang/xcrun/bash, `gen_support_matrix.py --check`, then the whole suite with `--all`. |
+| **Build IPA** | `.github/workflows/build-ipa.yml` | tags `v*` / `beta-*`, pull requests that touch the app, or a manual run | Builds the unsigned arm64e Release IPA with `./build.sh`, verifies it, uploads it as an artifact, and publishes a GitHub Release when it was a tag or an explicit opt-in. |
+
+## Build IPA
+
+```
+checkout (full history + tags: the changelog generator walks them)
+  → select the newest installed Xcode, fail loudly below 26.0 or iOS 26 SDK
+  → ./build.sh                                    # Release, arm64e, unsigned
+  → verify                                        # see the table below
+  → upload artifact cyanide-ipa-<version>
+  → [tag or opt-in] attach to a GitHub Release
+```
+
+`./build.sh` is the wrapper every released build went through, so CI cannot
+drift from `scripts/release.sh`: same scheme, `CONFIG=Release`, `ARCHS=arm64e`,
+`IPHONEOS_DEPLOYMENT_TARGET=17.0`, and the same `scripts/sdk-stamp.sh` pass that
+names SDK 27.1 in the shipped binary.
+
+### What the build gates on
+
+| Gate | Why it fails the run |
+| --- | --- |
+| single `arm64e` slice | a plain arm64 slice has no PAC; every measured exploit / RemoteCall timing came from arm64e |
+| `vtool` `sdk` ≥ 27.1 | the iPhone Duo full-screen stamp silently disappeared |
+| `vtool` `minos` = 17.0 | older devices must still be able to open the app and be sent to Cyanide 1.x |
+| no `_CodeSignature`, no `embedded.mobileprovision` | the IPA has to stay unsigned for AltStore / SideStore / TrollStore / Sideloadly |
+| no `*.ips`, no `chain-*.log` | panic dumps carry kernel addresses and must never ship |
+| `Changelog.plist` top entry = `CFBundleShortVersionString` | "What's New" would advertise the wrong version |
+| `Payload/Cyanide.app/Cyanide` and `Payload/Cyanide.app/PlugIns/CyanideControls.appex/CyanideControls` | a half-packaged IPA would install and then fail |
+
+Each artifact ships with `SHA256SUMS.txt` and `build-info.txt` (version, bundle
+version, archs, sdk/minos, Xcode, iOS SDK, runner, commit, size, `signed: no`).
+Artifacts expire after 30 days; a release is permanent.
+
+### Publish a release
+
+Tag push:
+
+```sh
+git tag -a v2.0.13 -m "Cyanide 2.0.13"
+git push origin v2.0.13
+```
+
+The workflow builds that commit and creates `v2.0.13` with the IPA,
+`SHA256SUMS.txt` and `build-info.txt`. If the release already exists the assets
+are replaced (`gh release upload --clobber`), so re-running a tag is safe.
+
+Manual run, artifact only:
+
+```sh
+gh workflow run build-ipa.yml
+```
+
+Manual run that also publishes:
+
+```sh
+gh workflow run build-ipa.yml -f release=true
+# or onto a specific tag
+gh workflow run build-ipa.yml -f release=true -f tag=v2.0.13
+```
+
+`workflow_dispatch` needs the workflow on the default branch, which is where it
+lives.
+
+### What CI deliberately does not do
+
+- **No signing.** Cyanide ships unsigned by design.
+- **No version bump and no `source.json` refresh.** `./scripts/release.sh` owns
+  both (it bumps `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`, regenerates the
+  changelog with a pending entry, and rewrites the AltStore feed). Publishing
+  from CI is for verifying a commit and for attaching an IPA to a tag; a
+  maintainer release still goes through `release.sh`.
+- **No `CyanideVPhone` build.** That scheme needs `ldid` and the arm64 bridge;
+  `SCHEME=CyanideVPhone CONFIG='VPhone Debug' ./build.sh` still builds it
+  locally.
+
+### If the release step returns 403
+
+`Settings → Actions → General → Workflow permissions` must allow write
+permissions; the workflow already asks for `contents: write` on that job only.
+
+## CI
+
+The Windows job skips harnesses that need clang, xcrun, bash or `fcntl`
+(`tools/ci/run_windows_tests.py` prints every skip with its reason). The macOS
+job runs the same runner with `--all`, so nothing is skipped there, plus
+`gen_support_matrix.py --check` and `gen_kernel_manifest.py --check`.
+
+Locally:
+
+```sh
+python tools/ci/run_windows_tests.py            # what the Windows job does
+python tools/ci/run_windows_tests.py --all      # what the macOS job does
+python tools/ci/run_windows_tests.py --list     # what would run
+```
+
+`tests/ci/test_workflows.py` pins the guarantees in this document (runner
+labels, the `./build.sh` path, every artifact gate, the release opt-in), so a
+workflow edit that weakens them fails locally without any toolchain.
