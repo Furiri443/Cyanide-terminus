@@ -67,6 +67,20 @@ class Section:
         return f"{self.segname},{self.name}"
 
 
+class Segment:
+    __slots__ = ("segname", "vmaddr", "vmsize", "fileoff", "filesize")
+
+    def __init__(self, segname, vmaddr, vmsize, fileoff, filesize):
+        self.segname = segname
+        self.vmaddr = vmaddr
+        self.vmsize = vmsize
+        self.fileoff = fileoff
+        self.filesize = filesize
+
+    def __repr__(self):
+        return f"{self.segname}@{self.vmaddr:#x}+{self.vmsize:#x}"
+
+
 def decode_version(value):
     return f"{(value >> 16) & 0xFFFF}.{(value >> 8) & 0xFF}.{value & 0xFF}"
 
@@ -83,6 +97,7 @@ class MachO:
         self.filetype = filetype
         self.flags = flags
         self.sections = []
+        self.segments = []
         self.function_starts = None
         self.uuid = None
         self.source_version = None
@@ -92,6 +107,10 @@ class MachO:
         for _ in range(ncmds):
             cmd, cmdsize = struct.unpack_from("<II", data, off)
             if cmd == LC_SEGMENT_64:
+                segname, vmaddr, vmsize, fileoff, filesize = struct.unpack_from(
+                    "<16sQQQQ", data, off + 8)
+                self.segments.append(Segment(
+                    segname.rstrip(b"\0").decode(), vmaddr, vmsize, fileoff, filesize))
                 nsects = struct.unpack_from("<I", data, off + 64)[0]
                 p = off + 72
                 for _ in range(nsects):
@@ -132,6 +151,29 @@ class MachO:
     @property
     def text(self):
         return self.section("__text")
+
+    @property
+    def base_address(self):
+        """Lowest segment vmaddr, ignoring `__PAGEZERO` and the prelink segments.
+
+        This is exactly `macho_get_base_address()` in ChOma, which is what
+        libjailbreak stores as `kernelConstant.staticSptmBase` /
+        `staticTxmBase` (`XPF/src/xpf.c`).  Those two are subtracted from the
+        runtime SPTM/TXM bases to give `sptmSlide` / `txmSlide`, which the TXM
+        trust-cache path needs -- so an unslid base recorded wrong here is a
+        trust-cache failure much later, with no obvious symptom at boot.
+
+        ChOma compares the raw 16-byte segname with `strncmp(..., 9)` and
+        `strncmp(..., 5)` / `strncmp(..., 10)`, so the test is case-sensitive on
+        that many bytes and no more.  `__PRELinkLINKEDIT` in the kernelcache is
+        therefore *not* skipped, which does not matter for SPTM/TXM (neither has
+        prelink segments) but does matter for reproducing the value exactly.
+        """
+        addrs = [s.vmaddr for s in self.segments
+                 if not (s.segname[:9] == "__PRELINK"
+                         or s.segname[:5] == "__PLK"
+                         or s.segname[:10] == "__PAGEZERO")]
+        return min(addrs) if addrs else 0
 
     def va_to_offset(self, va):
         for s in self.sections:
@@ -473,6 +515,27 @@ def cmd_strings(args):
     return 0
 
 
+def cmd_base(args):
+    """Unslid base address, the number libjailbreak wants from this firmware."""
+    macho = MachO(load_bytes(args.macho))
+    facts = {
+        "path": args.macho,
+        "base": macho.base_address,
+        "uuid": macho.uuid,
+        "source_version": macho.describe()["source_version"],
+        "segments": [{"name": s.segname, "vmaddr": s.vmaddr, "vmsize": s.vmsize}
+                     for s in macho.segments],
+    }
+    if args.json:
+        print(json.dumps(facts, indent=1))
+        return 0
+    print(f"{macho.base_address:#018x}  {args.macho}")
+    for seg in macho.segments:
+        mark = "base" if seg.vmaddr == macho.base_address else "    "
+        print(f"  {mark}  {seg.segname:<16} {seg.vmaddr:#018x} + {seg.vmsize:#x}")
+    return 0
+
+
 def diff_report(old, new, block=32, samples=6):
     """Content-aligned diff of two Mach-Os; returns a JSON-able dict."""
     old_blocks = old.blocks(block)
@@ -569,6 +632,11 @@ def main(argv=None):
     p.add_argument("macho")
     p.add_argument("--grep")
     p.set_defaults(func=cmd_strings)
+
+    p = sub.add_parser("base")
+    p.add_argument("macho")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_base)
 
     p = sub.add_parser("diff")
     p.add_argument("old")

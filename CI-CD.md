@@ -161,6 +161,24 @@ are `0x206000000 + 0x50000` and `0x206110000 + 0x2f0000`, and the A13 firmware
 registry page `0x206050000` is the first window's end — see
 `SPTM-JAILBREAK-CHAIN.md` §7 item 2.
 
+## Firmware bases
+
+The unslid SPTM and TXM base addresses are needed by libjailbreak as
+`kernelConstant.staticSptmBase` / `staticTxmBase`; a wrong one silently breaks
+`ksymbol_txm()` and therefore the trust cache. They come from the IPSW, not from
+a table someone typed, so the tool regenerates them:
+
+```sh
+python tools/firmware/bases.py --builds 24A446 24A437
+python tools/firmware/bases.py --builds 24A5390f --local 24A5390f=sptm=sptm.t8101.release.im4p
+```
+
+It range-fetches only `Firmware/sptm.*.release.im4p` and
+`Firmware/txm.iphoneos.release.im4p` (about 600 KB per build), decodes IM4P →
+LZFSE, and prints `macho_get_base_address()` of each Mach-O — the same value
+ChOma returns, including its case-sensitive `__PRELINK` / `__PLK` /
+`__PAGEZERO` exclusions, which `tests/firmware/` pins.
+
 ## Chain sources that are not part of the app build
 
 Two files in this chain never reach the IPA: `Cyanide/kexploit/terminus_dopamine.c`

@@ -81,6 +81,26 @@ jobs:
       - name: Cross-check the Mach-O parse with otool
         run: python tools/sptm/xcheck.py "$RUNNER_TEMP/sptm"
 
+      # The unslid SPTM/TXM bases the chain pins as staticSptmBase/staticTxmBase.
+      # Re-derived from the IPSW every run so they cannot silently drift.
+      - name: Record the firmware base addresses
+        env:
+          MACHINE: ${{ inputs.machine || 'iPhone13,2' }}
+          BUILDS: ${{ inputs.builds || '24A437 24A446 24B119 24C101' }}
+          LOCAL_BUILD: ${{ inputs.local_build || '' }}
+          LOCAL_FILE: ${{ inputs.local_file || '' }}
+        run: |
+          set -eu
+          local_args=""
+          if [ -n "$LOCAL_BUILD" ] && [ -n "$LOCAL_FILE" ]; then
+            local_args="--local $LOCAL_BUILD=sptm=$LOCAL_FILE"
+          fi
+          python tools/firmware/bases.py \
+            --machine "$MACHINE" \
+            --builds $BUILDS \
+            $local_args \
+            --out "$RUNNER_TEMP/firmware" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish the report into the run summary
         run: cat "$RUNNER_TEMP/sptm/report.md" >> "$GITHUB_STEP_SUMMARY"
 

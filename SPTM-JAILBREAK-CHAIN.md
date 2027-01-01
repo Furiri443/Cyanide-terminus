@@ -121,6 +121,27 @@ Kernel-side facts this relies on, already verified from the extracted IPSWs:
   `__LAST.__pinst` is a 12-byte marker at `0xfffffff0270f0000` (beta 4) /
   `0xfffffff0270f4000` (27.0+), *not* a page table, so nothing in this chain
   reads it as one.
+- Unslid firmware bases, which libjailbreak wants as `staticSptmBase` /
+  `staticTxmBase` (`tools/firmware/bases.py`): SPTM `0xfffffff027004000` on both
+  builds; TXM `0xfffffff017004000` (`217.0.2.0.0`, uuid
+  `9F80F5EC09C83E9FA19613A6250C04E0`) on 24A437 and 24A446. Beta 4 ships no
+  `Firmware/txm.iphoneos.release.im4p`, so its TXM base is unrecorded rather
+  than assumed.
+
+The TXM base matters more than it looks. `jbinfo_initialize_boot_constants()`
+computes `txmSlide = txmBase - staticTxmBase` (and the SPTM equivalent) once, and
+every TXM-side and SPTM-side symbol is then resolved through it —
+`ksymbol_txm(name) = txmSlide + offset`, `ksymbol_sptm(name) = sptmSlide +
+offset`. `trustcache.c` reaches `txm_trustcache_root` that way and `kernel.c`
+reaches `n_papt_ranges_compressed` that way, which are precisely the two
+structures the rest of this chain reads and writes. XPF only fills
+`staticTxmBase` if Dopamine could open the TXM image — searched for as `txm.img4`
+in the app bundle, then in Documents, then at two preboot FUD paths — and none
+of those is guaranteed on a 27.x install. If it is missing, the slide is the
+whole runtime base, both structures resolve to garbage, and nothing in the log
+says so. The seam therefore pins both bases when XPF left them empty, and only
+on a kernel whose unslid base is the 27.0.x T8101 one (`0xfffffff007004000`); on
+anything else it logs and leaves the zeros.
 
 ---
 
@@ -152,7 +173,9 @@ them to that target by path rather than copying them; a copy will drift.
 ## 5. Runtime order
 
 1. `Terminus exploit_init` — ANE carrier up, KASLR resolved, `gPrimitives`
-   kread/kwrite and `gSystemInfo.kernelConstant.slide` filled.
+   kread/kwrite and `gSystemInfo.kernelConstant.slide` filled, plus
+   `staticSptmBase` / `staticTxmBase` when XPF could not open the firmware
+   images.
 2. `jbinfo_initialize_boot_constants()` — kernel `base`, `physBase`,
    `physSize`, SPTM/TXM slides; then `libjailbreak_translation_init()` and
    `libjailbreak_IOSurface_primitives_init()`.
@@ -178,6 +201,7 @@ original PTE and closes the framebuffer connection.
 | `the GPU never installed the PTE` | display never re-read TTBR1 | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires at 1 s |
 | `did not read back identically` | the PTE was installed but the window does not alias the L3 table | re-check the `target_gfx_addr` computation against the A13 formula |
 | fault or panic on the first `kwrite64` to the alias | SPTM re-validates EL1 leaf mappings against PAPT at TLB fill; see §7 | this is the one structural unknown in the port — move the *data* store into the firmware (§7) instead of installing a PTE for it |
+| trust-cache upload reports success but nothing is trusted; `txm_trustcache_root` reads as nonsense | XPF had no TXM image, so `staticTxmBase` was 0 and `txmSlide` came out as the whole runtime base (§3) | the seam now pins both bases; check its `pinned unslid firmware bases` line in the log, and re-derive with `tools/firmware/bases.py` if the build is not 27.0.x |
 
 Fallbacks, ranked in `SPTM-BYPASS-ANALYSIS.md`, if the GPU path does not
 resolve on 27.x: **C1** T8020 DART page-service write-disabled race, **C2**

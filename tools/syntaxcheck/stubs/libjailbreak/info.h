@@ -7,11 +7,16 @@
 struct kernel_constant_t {
     uint64_t base;
     uint64_t slide;
+    uint64_t staticBase;
+    uint64_t staticSptmBase;
+    uint64_t staticTxmBase;
     uint64_t physBase;
     uint64_t physSize;
     uint64_t virtBase;
     uint64_t cpuTTEP;
     uint64_t pointer_mask;
+    uint64_t sptmBase;
+    uint64_t txmBase;
     uint64_t sptmSlide;
     uint64_t txmSlide;
 };

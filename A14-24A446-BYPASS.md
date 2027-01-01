@@ -17,7 +17,9 @@ kernel R/W. Kernel exploit side is already covered by
 | --- | --- | --- |
 | SPTM version | `820.0.16` | `820.0.22` (24A437 and 24A446 are byte-identical) |
 | SPTM image | `Firmware/sptm.t8101.release.im4p` | same |
-| TXM image | — | `Firmware/txm.iphoneos.release.im4p` |
+| SPTM unslid base | `0xfffffff027004000` | `0xfffffff027004000` |
+| TXM image | not shipped as `txm.iphoneos.release.im4p` | `txm.iphoneos.release.im4p`, `217.0.2.0.0`, uuid `9F80F5EC09C83E9FA19613A6250C04E0` |
+| TXM unslid base | — | `0xfffffff017004000` |
 | `__TEXT.__cstring` | `0xfffffff0270048b0` | `0xfffffff0270048b0` |
 | `__text` | `0xfffffff027094000` | `0xfffffff027098000` |
 | `__LAST.__pinst` | 12-byte marker at `0xfffffff0270f0000` | `0xfffffff0270f4000` |
@@ -27,6 +29,14 @@ kernel R/W. Kernel exploit side is already covered by
 Both builds are SPTM devices: 27.0.1 ships `Firmware/sptm.t8101.release.im4p`
 and `Firmware/txm.iphoneos.release.im4p`, and Dopamine asks for a `PPL`-type
 module on them, which is why `SPTMBypass` is the module this device needs.
+
+The two unslid bases are `macho_get_base_address()` of each image and are what
+libjailbreak subtracts from the runtime bases to get `sptmSlide` / `txmSlide`;
+`tools/firmware/bases.py` re-derives them from the IPSW in about 600 KB of range
+reads. They are pinned in the chain seam because Dopamine can only read the
+images if `sptm.img4` / `txm.img4` happen to be reachable on the device, and a
+missing base does not fail loudly — it makes `ksymbol_txm(txm_trustcache_root)`
+resolve to the runtime base plus an offset, i.e. to the wrong page.
 The static `DeviceTree.d53gap.im4p` cannot be used to confirm it: the
 `MemoryMapReserved-0…15` entries are all zero and the payload contains no
 `SPTM` string at all (only `txm` in three device names). iBoot fills that map in
