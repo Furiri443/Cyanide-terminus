@@ -54,6 +54,11 @@ TARGET_NAME = "Terminus"
 BUNDLE_ID = "com.opa334.Terminus"
 DISPLAY_NAME = "Termius"
 PLIST = "../../Cyanide-terminus/Cyanide/kexploit/Terminus/Info.plist"
+# A target setting overrides the project's, so the project's
+#   HEADER_SEARCH_PATHS = "$(SRCROOT)/../BaseBin/.include"
+# -- which is how every other target here finds <libjailbreak/*.h> -- only
+# survives if this list starts with $(inherited). Without it the target compiles
+# Termius's sources and then cannot find a single libjailbreak header.
 HEADER_SEARCH_PATHS = (
     "../../Cyanide-terminus/Cyanide/terminus/sources/kaslr",
     "../../Cyanide-terminus/Cyanide/terminus/third_party/libgrabkernel2/include",
@@ -160,6 +165,7 @@ def build_settings(configuration):
 \t\t\t\tENABLE_USER_SCRIPT_SANDBOXING = NO;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tHEADER_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"$(SRCROOT)/{HEADER_SEARCH_PATHS[0]}",
 \t\t\t\t\t"$(SRCROOT)/{HEADER_SEARCH_PATHS[1]}",
 \t\t\t\t);

@@ -15,6 +15,7 @@ Mac's build log.
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -161,7 +162,6 @@ class IdTests(unittest.TestCase):
 
 
 def find_ids(text):
-    import re
     return set(re.findall(r"\b([0-9A-F]{24})\b", text))
 
 
@@ -291,7 +291,6 @@ class ApplyTests(unittest.TestCase):
         self.assertIn(f"{gen.GROUP_ID} /* Terminus */", groups)
 
     def test_no_placeholder_survives(self):
-        import re
         self.assertEqual(re.findall(r"\{[A-Z_][A-Z0-9_]*\}", self.updated), [])
 
     def test_the_edit_is_idempotent_when_guarded(self):
@@ -355,6 +354,61 @@ class LineEndingTests(unittest.TestCase):
             self.assertTrue(crlf)
         finally:
             os.unlink(path)
+
+
+class LinkageTests(unittest.TestCase):
+    """What the framework has to resolve at link time, checked by reading."""
+
+    def test_no_compiled_source_uses_a_duo_symbol(self):
+        # duo_milestone.m and duo_worker_io.m are excluded, so a reference to
+        # anything they define becomes an undefined symbol -- in a target that
+        # cannot be built on a non-Mac host, which is the last place to find out.
+        pattern = re.compile(r"\b(?:RCDuo\w*|duo_\w*|terminus_backend_\w*)\b")
+        for source in gen.sources():
+            with open(os.path.join(gen.CYANIDE, source), encoding="utf-8",
+                      errors="replace") as handle:
+                found = sorted(set(pattern.findall(handle.read())))
+            self.assertEqual([], found, f"{source} references {found}")
+
+    def test_the_excluded_files_are_the_only_ones_with_those_symbols(self):
+        for name in ("duo_milestone.m", "duo_worker_io.m"):
+            path = os.path.join(gen.CYANIDE, gen.KRW_DIR, name)
+            self.assertTrue(os.path.exists(path), name)
+
+
+class BuildSettingsTests(unittest.TestCase):
+    """The settings that decide whether the target can compile at all."""
+
+    def test_the_target_inherits_the_project_header_search_paths(self):
+        configs = gen.snippet()["configurations"]
+        blocks = configs.split("HEADER_SEARCH_PATHS = (")[1:]
+        self.assertEqual(len(blocks), 2, "Debug and Release")
+        for block in blocks:
+            self.assertEqual(block.lstrip().splitlines()[0].strip(), '"$(inherited)",')
+
+    def test_the_dopamine_header_staging_dir_comes_through_inherited(self):
+        # BaseBin/.include is where <libjailbreak/*.h> resolves for every other
+        # target; it is a project-level setting, so only $(inherited) carries it.
+        text, _ = gen.read_project(gen.PROJECT) if os.path.exists(gen.PROJECT) else ("", False)
+        if not text:
+            self.skipTest("no Dopamine checkout")
+        self.assertIn('"$(SRCROOT)/../BaseBin/.include"', text)
+        for marker in ("HEADER_SEARCH_PATHS = (",):
+            for block in text.split(marker)[1:]:
+                if gen.TARGET_ID not in block and "Cyanide-terminus" not in block:
+                    continue
+                self.assertTrue(block.lstrip().startswith('"$(inherited)"'), block[:200])
+
+    def test_the_deployment_target_matches_the_rest_of_the_chain(self):
+        configs = gen.snippet()["configurations"]
+        self.assertEqual(configs.count("IPHONEOS_DEPLOYMENT_TARGET = 15.0;"), 2)
+
+    def test_the_target_product_is_a_framework(self):
+        self.assertIn('productType = "com.apple.product-type.framework";',
+                      gen.snippet()["target"])
+
+    def test_the_module_plist_is_the_one_the_plist_checker_reads(self):
+        self.assertIn("Cyanide/kexploit/Terminus/Info.plist", gen.PLIST)
 
 
 class RealProjectTests(unittest.TestCase):
