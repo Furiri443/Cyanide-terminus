@@ -66,6 +66,15 @@ address is the right first guess on A14. The 32 MB scan window
 inside either one is still found. Which page holds the registry is decided by
 the GPU firmware at boot, so it stays a runtime lookup.
 
+That guess does not need a per-machine check: `pmap-io-ranges` decodes to the same
+80 records on all four A14 trees — `d53gap` and `d53pap` on both 24A446 and
+24A5390f — byte for byte, down to the flags. The unclaimed `0x206050000 … 0x206110000`
+window is therefore free on iPhone13,3 as well as iPhone13,2, and on the beta as
+well as the release. The DART and bus-master nodes are the same set on both
+machines, at offsets four bytes higher in `d53pap` — which is the only difference
+this file needed to notice, and it is why nothing here indexes the payload by
+absolute offset.
+
 The SPTM delta between the two builds is what `SPTM-BYPASS-ANALYSIS.md` C1/C2
 hang on; the GPU-firmware path in this chain does not depend on it, because it
 does not execute in SPTM at all.
