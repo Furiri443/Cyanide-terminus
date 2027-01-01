@@ -192,6 +192,21 @@ braces, matching section markers) before writing. `tools/chain/plist_check.py`
 covers the other half of the contract, the discovery rules in `-[DOExploit
 isSupported]`. Both run in CI.
 
+### 4.1 What the first real build found
+
+Three defects in this wiring surfaced only when a runner compiled it, and each
+one now has a checker that does not need Xcode:
+
+| symptom | cause | checker |
+| --- | --- | --- |
+| `error: Multiple commands produce '.../Cyanide.app/Info.plist'` and the same for `README.md`, at the end of the IPA build | the app target uses a synchronized folder: every member of `Cyanide/` is a resource copied into the bundle root, and the module brought a second `Info.plist` and a second `README.md` | `tools/chain/bundle_collisions.py` models the group exactly (membership exceptions, opaque `.xcassets`/`.lproj`, resources flattened) and names both inputs; the two module files are excluded in the app's `membershipExceptions` |
+| `error: no visible @interface for 'NSFileManager' declares the selector 'copyItemAtPath:toURL:error:'` | that method does not exist — the pairs are `Path`→`toPath:` and `URL`→`toURL:` — and the Foundation stub used by `tools/syntaxcheck` declared it, so the stub-less check was green | the stub now declares Foundation's real copy and move pairs; a stub that invents API is a check that cannot fail |
+| the PPL stage reported supported on every CPU | `DPSupportInclude` without `Devices` matches every device (§6) | `tools/chain/plist_check.py` warns, and the tests assert A15/A16 are refused |
+
+The first of those is the reason `build-ipa.yml` now runs
+`bundle_collisions.py` before `./build.sh`: the failure names the output, the
+inputs are three directories apart, and it costs eighteen seconds to find out.
+
 ---
 
 ## 5. Runtime order

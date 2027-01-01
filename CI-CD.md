@@ -201,3 +201,37 @@ libclang`. It catches syntax errors, undeclared identifiers, wrong argument and
 field types and unclosed blocks. It is not a build: it cannot catch a wrong
 struct offset, a missing framework in the Xcode project, or a link error.
 
+The stubs have one rule, learned the hard way: declare only API that exists. The
+Foundation stub once declared `-copyItemAtPath:toURL:error:`, which is not a
+method in any SDK, and the backend called it — so the check stayed green for a
+day while `xcodebuild` failed on that exact line with `no visible @interface for
+'NSFileManager' declares the selector`. A stub that invents API is a check that
+cannot fail.
+
+## One file, one producer
+
+The app target uses Xcode's synchronized folder, so every file under `Cyanide/`
+is a member and every resource is copied into the bundle root. That makes a
+repeated base name anywhere in the tree a build failure at the very end of
+`xcodebuild`:
+
+```
+error: Multiple commands produce '.../Cyanide.app/Info.plist'
+error: Multiple commands produce '.../Cyanide.app/README.md'
+```
+
+which names the output and not the pair of inputs. It is checked directly:
+
+```sh
+python tools/chain/bundle_collisions.py           # names both paths, exits 1
+python tools/chain/bundle_collisions.py --list    # what ships, and as what
+```
+
+`build-ipa.yml` runs it before `./build.sh` and `ci.yml` runs it on the Windows
+job, so the failure costs a second and a message. The model is Xcode's: members
+minus the group's `membershipExceptions`, sources compiled, headers not shipped,
+`.xcassets`/`.lproj`/`.bundle` and similar copied whole, everything else
+flattened into the bundle root. A member called `Info.plist` is always an error,
+because the root one is the target's own processed plist. Two `krw.m` are a note
+rather than a failure — that pair has built together for a year.
+
