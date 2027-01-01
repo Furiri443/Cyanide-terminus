@@ -46,6 +46,9 @@ Target: `KRWDuoRemoteCallTarget24A5390fH13Phone13_3` in
   `TerminusResolvedThreadTROOffset` and
   `TerminusResolvedThreadROTaskOffset` override the static values after the
   layout resolver runs.
+- `terminus_backend.m` records the same `allproc` for
+  `iphone13,1-24A5390f` to `iphone13,4-24A5390f`, so the backend's
+  `terminus_backend_allproc()` and the RemoteCall table cannot disagree.
 
 ## ANE carrier plan
 

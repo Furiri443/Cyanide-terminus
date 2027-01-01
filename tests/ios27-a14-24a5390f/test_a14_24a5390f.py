@@ -138,6 +138,17 @@ class A14BetaOffsets(unittest.TestCase):
         self.assertIn("`24A5390f` | Supported | iPad17,3, iPhone 12, "
                       "iPhone 12 Pro, iPhone 12 Pro Max, iPhone 12 mini", MATRIX)
 
+    def test_backend_allproc_anchor(self):
+        start = BACK.index("static uint64_t TerminusAllprocStatic")
+        body = BACK[start:BACK.index("uint64_t terminus_backend_allproc", start)]
+        for machine in MACHINES:
+            key = machine.split(",")[1]
+            self.assertIn(f'strcmp(identifier, "iphone13,{key}-24A5390f") == 0', body)
+        self.assertIn("return 0xfffffff00ad44740ULL;", body)
+        # The backend anchor and the RemoteCall block must agree.
+        block = OFF[OFF.index(f"if (target == {TARGET})"):]
+        self.assertIn("offsets.allproc = UINT64_C(0xfffffff00ad44740);", block)
+
 
 class A14BetaCarrierPlan(unittest.TestCase):
     def test_helper_and_case4_plan(self):
