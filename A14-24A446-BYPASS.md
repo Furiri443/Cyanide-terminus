@@ -105,16 +105,23 @@ Each row is falsifiable from the sheet above. A contradiction is not a failed
 experiment - it is the fastest way to learn that the model in §7 is wrong, and
 it says which part.
 
-| # | prediction | how it is observed | if it contradicts |
-| --- | --- | --- | --- |
-| 1 | `gfx_g13_report()` finds the registry marker inside `0x205000000…0x207000000` on both devices, at *different* physical addresses (firmware is slid per boot) | `registry` / `marker` rows, two boots | the A13 page `0x206050000` is not the A14 convention; widen the window before touching anything else |
-| 2 | an EL1 store to a page-table frame SPTM has locked is refused, while the same store from the GPU stream lands | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA | if the EL1 store also succeeds, the frame is not in a CTRR lock group at all: the GPU path is unnecessary for that frame and the bypass is a plain kernel write |
-| 3 | an installed PTE stays installed | read `target_rw_pte` back after the first `physrw` round-trip, then again after a fault storm, and compare | if it reverts, §7 is wrong about revalidation and the monitor must be re-read before any further work |
-| 4 | `libjailbreak_physrw_pte_init` returns 0 on 24A5390f and on 24A446 with the same code path | step 2, both builds | a build-dependent failure means the difference is in the kernel side, not the monitor: check `A14-24A5390F-VALIDATION.md` offsets first |
-| 5 | the DART ordering test panics on 27.0.1 and not on beta 4 | `SET_SMMU_WINDOW` / `DISABLE_TRANSLATION` sequence, both devices | a beta-4 panic contradicts the derived surface (the two violation names are absent in 820.0.16); record the panic string and stop |
+| # | prediction | how it is observed | in the code | if it contradicts |
+| --- | --- | --- | --- | --- |
+| 1 | `gfx_g13_report()` finds the registry marker inside `0x205000000…0x207000000` on both devices, at *different* physical addresses (firmware is slid per boot) | `registry` / `marker` / `source` / `mapped` rows, two boots | `gfx_find_registry()` — the board hint span first, then the carveout window, skipping the `DENY` apertures | the A13 page `0x206050000` is not the A14 convention; widen the window before touching anything else |
+| 2 | an EL1 store to a page-table frame SPTM has locked is refused, while the same store from the GPU stream lands | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA | `sptm_bypass_verify_papt()`; the GPU stream is named by the probe (`gpu` / `dart` rows) | if the EL1 store also succeeds, the frame is not in a CTRR lock group at all: the GPU path is unnecessary for that frame and the bypass is a plain kernel write |
+| 3 | an installed PTE stays installed | `state … pte live` after the first write, then again after a fault storm | `gfx_g13_pte_live()` gates `sptm_bypass_init()` twice and is re-checked by every `gfx_g13_write()` | if it reverts, §7 is wrong about revalidation and the monitor must be re-read before any further work |
+| 4 | `libjailbreak_physrw_pte_init` returns 0 on 24A5390f and on 24A446 with the same code path | step 2, both builds | unchanged chain step | a build-dependent failure means the difference is in the kernel side, not the monitor: check `A14-24A5390F-VALIDATION.md` offsets first |
+| 5 | the DART ordering test panics on 27.0.1 and not on beta 4 | `SET_SMMU_WINDOW` / `DISABLE_TRANSLATION` sequence, both devices | not in the code: a deliberate-fault experiment, run by hand | a beta-4 panic contradicts the derived surface (the two violation names are absent in 820.0.16); record the panic string and stop |
 
 Rows 2 and 5 are the two that actually test the SPTM model. Rows 1 and 4 test
 the port; row 3 tests the assumption the whole design rests on.
+
+Row 2's first half is already enforced unconditionally by the code path: the
+probe refuses the run when the SoC publishes another board's DART, because the
+patch would then be aimed at a stream the monitor was never described for. What
+stays an experiment is the second half — whether a *kernel* store to the same
+frame is refused.
+
 
 ---
 
@@ -126,7 +133,8 @@ wrong page.
 
 | field (`gfx_g13_report`) | device 1 | device 2 |
 | --- | --- | --- |
-| `registry` / `marker` | | |
+| `board` (soc, gpu) | | |
+| `registry` / `source` / `marker` / `mapped` | | |
 | `text` PA / VA / size | | |
 | `data` PA / VA / size | | |
 | `ttbr` PA / kVA | | |
@@ -136,6 +144,16 @@ wrong page.
 | `shc_offset` | | |
 | `window` VA / `target_rw_pte` | | |
 | `installed pte` / `target_kern_addr` | | |
+| `state` (installed, repairs, pte live) | | |
+
+And the platform probe, printed before any of that (`gfx_g13_report_environment`):
+
+| field | device 1 | device 2 |
+| --- | --- | --- |
+| `dart` class / nodes / compatible | | |
+| `gpu` class / DART ancestor / iommu-mapper | | |
+| `ctrr groups` / `denied apertures` | | |
+
 
 Then, in this order, and stop at the first failure:
 

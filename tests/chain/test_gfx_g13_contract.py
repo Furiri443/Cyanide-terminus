@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Contract tests for the SPTM bypass module's source.
+
+`Dopamine/Application/Dopamine/Exploits/SPTMBypass/` cannot be built on this
+host, and the fork's Actions do not run, so the only automatic check it gets is
+`tools/syntaxcheck/check.py` - parse-only, against stub headers. That catches
+typos and type errors and nothing about the design.
+
+These tests cover the parts of the design that *are* decidable from the source,
+because each of them fails silently in a way no compiler would report:
+
+* an aperture the kernel refuses to map must never be mapped, and the one place
+  that decides is `gfx_page_denied()`;
+* the per-SoC table has to keep its own hint, window and deny spans consistent
+  (the A14 hint is exactly the gap between the two denied apertures - if that
+  arithmetic ever stops holding, the discovery starts probing a DENY window);
+* the primitive must not be published until the forged PTE has been read back
+  after the first physical write, which is the only runtime evidence for the
+  model in `SPTM-BYPASS-ANALYSIS.md` §7;
+* teardown has to restore the firmware it patched;
+* every system include the module uses must have a stub, or the compiler-free
+  check silently stops covering the file.
+
+Nothing here compiles or runs anything. It is a guard against edits that compile
+and then behave differently from what the documents claim.
+"""
+
+import os
+import re
+import sys
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MODULE = os.path.join(os.path.dirname(REPO), "Dopamine", "Application", "Dopamine",
+                      "Exploits", "SPTMBypass")
+STUBS = os.path.join(REPO, "tools", "syntaxcheck", "stubs")
+
+GFX_H = os.path.join(MODULE, "gfx_g13.h")
+GFX_C = os.path.join(MODULE, "gfx_g13.c")
+BYPASS_C = os.path.join(MODULE, "sptm_bypass.c")
+
+NUMBER = re.compile(r"0x[0-9A-Fa-f]+|\b\d+\b")
+
+
+def read(path):
+    if not os.path.exists(path):
+        raise unittest.SkipTest(f"{path} is not in this checkout")
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def function_body(source, name):
+    """The text of a function definition, from its signature to its closing brace."""
+    match = re.search(r"\n[A-Za-z_][A-Za-z0-9_ \*]*\b" + re.escape(name) + r"\s*\([^;{]*\)\s*\n?\{",
+                      source)
+    if match is None:
+        return None
+    depth = 0
+    for index in range(match.end() - 1, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[match.start():index + 1]
+    return None
+
+
+def number(text):
+    text = text.strip().rstrip("ULL").rstrip("u")
+    return int(text, 0)
+
+
+def span_tables(source):
+    """Every `static const gfx_span_t NAME[] = { {base, size}, ... };` in the file."""
+    tables = {}
+    for name, body in re.findall(r"gfx_span_t\s+(\w+)\[\]\s*=\s*\{(.*?)\};", source, re.S):
+        spans = []
+        for base, size in re.findall(r"\{\s*([^,{}]+?)\s*,\s*([^,{}]+?)\s*\}", body):
+            spans.append((number(base), number(size)))
+        tables[name] = spans
+    return tables
+
+
+def board_rows(source):
+    """The rows of `kGfxBoards[]`, as dicts of their initialisers."""
+    match = re.search(r"gfx_board_t\s+kGfxBoards\[\]\s*=\s*\{(.*?)\n\};", source, re.S)
+    if match is None:
+        return []
+    rows = []
+    for body in re.split(r"\n\t\},?\s*\n?\t?\{", "\n\t{" + match.group(1) + "\n\t}"):
+        row = dict(re.findall(r"\.(\w+)\s*=\s*([^,\n]+)", body))
+        if "soc" not in row:
+            continue
+        rows.append({key: value.strip().strip('"') for key, value in row.items()})
+    return rows
+
+
+class BoardTable(unittest.TestCase):
+    """The per-SoC table is the only place a device constant may live."""
+
+    def setUp(self):
+        self.source = read(GFX_C)
+        self.spans = span_tables(self.source)
+        self.rows = board_rows(self.source)
+
+    def test_both_boards_are_present(self):
+        families = sorted(row["cpu_family"] for row in self.rows)
+        self.assertEqual(families, ["CPUFAMILY_ARM_FIRESTORM_ICESTORM",
+                                    "CPUFAMILY_ARM_LIGHTNING_THUNDER"])
+
+    def test_a13_constants_are_gone(self):
+        for stale in ("GFX_REGISTRY_KNOWN_PA", "GFX_SCAN_BASE", "GFX_SCAN_SIZE"):
+            self.assertNotIn(stale, self.source)
+
+    def test_a14_hint_is_the_gap_between_the_denied_apertures(self):
+        row = self.row_for("T8101/A14")
+        spans = sorted(self.spans[row["deny"]])
+        self.assertEqual(spans, [(0x206000000, 0x50000), (0x206110000, 0x2F0000)])
+
+        hint = number(row["hint"])
+        hint_end = hint + number(row["hint_size"])
+        self.assertEqual(hint, spans[0][0] + spans[0][1])
+        self.assertEqual(hint_end, spans[1][0])
+
+    def test_no_deny_span_overlaps_its_hint_or_falls_outside_the_window(self):
+        for row in self.rows:
+            window = number(row["window"])
+            window_end = window + number(row["window_size"])
+            hint = number(row["hint"])
+            hint_end = hint + number(row["hint_size"])
+            self.assertGreater(hint, 0, row["soc"])
+            self.assertGreater(hint_end, hint, row["soc"])
+            self.assertTrue(window <= hint and hint_end <= window_end, row["soc"])
+
+            for base, size in self.spans.get(row["deny"], []):
+                self.assertTrue(window <= base and base + size <= window_end,
+                                f"{row['soc']}: deny span {base:#x} outside the window")
+                self.assertTrue(base + size <= hint or base >= hint_end,
+                                f"{row['soc']}: deny span {base:#x} overlaps the hint")
+
+    def test_deny_count_matches_the_span_table(self):
+        for row in self.rows:
+            spans = self.spans.get(row["deny"], [])
+            count = row["deny_count"]
+            if count.startswith("sizeof("):
+                self.assertIn(row["deny"], count, row["soc"])
+                continue
+            self.assertEqual(number(count), len(spans), row["soc"])
+
+    def test_only_the_a14_row_declares_a_dart_requirement(self):
+        required = [row["soc"] for row in self.rows
+                    if row.get("dart_required", "").strip() == "true"]
+        self.assertEqual(required, ["T8101/A14"])
+
+    def row_for(self, soc):
+        for row in self.rows:
+            if row["soc"] == soc:
+                return row
+        self.fail(f"no board row for {soc}")
+
+
+class DenyFiltering(unittest.TestCase):
+    """A DENY aperture faults on access, so it must be refused before mapping."""
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_every_mapping_path_consults_the_deny_list(self):
+        for name in ("gfx_map_phys", "gfx_map_writeback"):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertIn("gfx_page_denied", body, name)
+
+    def test_the_registry_scan_goes_through_the_mapping_helper(self):
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_try_registry_page", body)
+        self.assertNotIn("IOSurface_map", body)
+
+    def test_denied_is_never_checked_in_two_places(self):
+        """One choke point: only gfx_page_denied() compares an address to a span."""
+        body = function_body(self.source, "gfx_page_denied")
+        self.assertIsNotNone(body)
+        self.assertIn("board->deny[i].base", body)
+        self.assertEqual(self.source.count("board->deny[i].base"), 1)
+
+
+class PersistenceGate(unittest.TestCase):
+    """The PTE the GPU installs is verified, not trusted (§7.4, prediction 3)."""
+
+    def setUp(self):
+        self.source = read(BYPASS_C)
+
+    def test_the_pte_is_checked_after_install_and_after_the_first_write(self):
+        install = self.source.index("gfx_g13_install(&gInfo)")
+        publish = self.source.index("gPrimitives.physwritebuf = sptm_pplwrite_buf")
+
+        checks = [match.start() for match in re.finditer(r"gfx_g13_pte_live\(\)", self.source)]
+        self.assertGreaterEqual(len(checks), 2)
+        for check in checks:
+            self.assertLess(install, check)
+            self.assertLess(check, publish)
+
+    def test_the_primary_check_still_runs_first(self):
+        """A PAPT write is the real proof; persistence is the additional one."""
+        verify = self.source.index("sptm_bypass_verify_papt()")
+        publish = self.source.index("gPrimitives.physwritebuf = sptm_pplwrite_buf")
+        self.assertLess(verify, publish)
+
+
+class Teardown(unittest.TestCase):
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_deinit_restores_the_firmware_after_stopping_the_copier(self):
+        body = function_body(self.source, "gfx_g13_deinit")
+        self.assertIsNotNone(body)
+        self.assertIn("stop_write = true", body)
+        self.assertLess(body.index("stop_write = true"), body.index("gfx_restore_firmware()"))
+
+    def test_deinit_restores_the_original_pte(self):
+        body = function_body(self.source, "gfx_g13_deinit")
+        self.assertIn("orig_pte", body)
+
+    def test_the_firmware_is_saved_before_the_first_write(self):
+        body = function_body(self.source, "gfx_patch_firmware")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_save_firmware()", body)
+        self.assertLess(body.index("gfx_save_firmware()"), body.index("pthread_create"))
+
+    def test_the_hook_is_restored_before_the_shellcode(self):
+        body = function_body(self.source, "gfx_restore_firmware")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("saved_hook"), body.index("saved_shc"))
+
+
+class BoundedWait(unittest.TestCase):
+    def test_the_pte_wait_cannot_hang_forever(self):
+        source = read(GFX_C)
+        self.assertIn("#define GFX_PTE_WAIT_TICKS", source)
+        body = function_body(source, "gfx_wait_for_pte")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_PTE_WAIT_TICKS", body)
+        self.assertIn("wait_result = -1", body)
+
+    def test_a_failed_wait_fails_the_patch(self):
+        source = read(GFX_C)
+        body = function_body(source, "gfx_patch_firmware")
+        self.assertIn("wait_result", body)
+        self.assertIn("return -1", body)
+
+
+class DeclaredApi(unittest.TestCase):
+    """The header is the module's contract; every entry point has to be in it."""
+
+    ENTRIES = (
+        "gfx_g13_diagnose",
+        "gfx_g13_probe_environment",
+        "gfx_g13_report_environment",
+        "gfx_g13_install",
+        "gfx_g13_write",
+        "gfx_g13_installed_pte",
+        "gfx_g13_pte_live",
+        "gfx_g13_repair",
+        "gfx_g13_ready",
+        "gfx_g13_window_va",
+        "gfx_g13_deinit",
+        "gfx_g13_report",
+    )
+
+    def test_every_entry_point_is_declared_and_defined(self):
+        header = read(GFX_H)
+        source = read(GFX_C)
+        for entry in self.ENTRIES:
+            self.assertRegex(header, r"\b" + entry + r"\s*\(", entry)
+            self.assertRegex(source, r"\n[A-Za-z_][A-Za-z0-9_ \*]*\b" + entry + r"\s*\(",
+                             entry)
+
+    def test_nothing_is_defined_without_a_declaration(self):
+        header = read(GFX_H)
+        source = read(GFX_C)
+        defined = re.findall(r"\n(?:int|bool|uint64_t|void)\s+(gfx_g13_\w+)\s*\(", source)
+        self.assertTrue(defined)
+        for name in defined:
+            self.assertIn(name, header)
+
+
+class StubCoverage(unittest.TestCase):
+    """`tools/syntaxcheck` cannot check a file whose includes it cannot resolve."""
+
+    def test_every_system_include_has_a_stub(self):
+        missing = []
+        for path in (GFX_C, BYPASS_C):
+            for include in re.findall(r"#include\s+<([^>]+)>", read(path)):
+                if not os.path.exists(os.path.join(STUBS, include)):
+                    missing.append(f"{os.path.basename(path)}: <{include}>")
+        self.assertEqual(missing, [], "add the stub file, or the check stops covering these sources")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,7 @@ size_t strlen(const char *);
 char *strdup(const char *);
 int strcmp(const char *, const char *);
 int strncmp(const char *, const char *, size_t);
+char *strstr(const char *, const char *);
 char *strcpy(char *, const char *);
 char *strerror(int);
 

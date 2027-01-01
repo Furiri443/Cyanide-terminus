@@ -157,6 +157,11 @@ anything else it logs and leaves the zeros.
   `DPSupportedRanges = 27.0 … 27.2.1`,
   `DPSupportInclude = [24A437, 24A446, 24A5390f]` — the builds Termius has
   A14 profiles for
+- one `gfx_board_t` per accepted SoC (A13 T8030, A14 T8101): registry hint, the
+  family carveout window, the `pmap-io-ranges` `DENY` spans this SoC refuses to
+  map, and the DART class/compatible the platform is asked about. A new device is
+  a table row; the mechanism does not get a second copy.
+
 
 The Termius seam (`Cyanide/kexploit/terminus_dopamine.c`) is compiled into the
 `Terminus` kernel-exploit stage. It is guarded by
@@ -218,15 +223,19 @@ inputs are three directories apart, and it costs eighteen seconds to find out.
 2. `jbinfo_initialize_boot_constants()` — kernel `base`, `physBase`,
    `physSize`, SPTM/TXM slides; then `libjailbreak_translation_init()` and
    `libjailbreak_IOSurface_primitives_init()`.
-3. `SPTMBypass exploit_init` — diagnose (read-only), install, verify PAPT
-   write, publish `gPrimitives.physwritebuf`.
+3. `SPTMBypass exploit_init` — read the platform (DART class and `compatible`,
+   CTRR nodes, GPU service and its DART ancestor), diagnose (read-only), install,
+   verify that the forged PTE is still live, verify the PAPT write, verify the PTE
+   again after it, then publish `gPrimitives.physwritebuf`.
 4. `libjailbreak_physrw_pte_init` — the iOS 27 `flush_tlb` workaround in
    `physrw_pte.c` now has a writer that can actually flush.
 5. Trust cache upload, `launchdhook` injection.
 
 The bypass must run **before** anything that writes page tables, and it must not
 run twice: `gfx_g13_install()` is idempotent, and `gfx_g13_deinit()` restores the
-original PTE and closes the framebuffer connection.
+original PTE, puts the three patched firmware regions back and closes the
+framebuffer connection.
+
 
 ---
 
@@ -234,12 +243,17 @@ original PTE and closes the framebuffer connection.
 
 | symptom | cause | action |
 | --- | --- | --- |
-| `no G13 firmware registry` | A14 registry is not at `0x206050000` and not within the scanned 32 MB | the GPU aperture is `0x206000000 + 0x50000` and `0x206110000 + 0x2f0000` (§7 item 2), so widen `GFX_SCAN_BASE`/`GFX_SCAN_SIZE` to cover a registry placed anywhere in those windows |
+| `no G13 firmware registry` | the registry is neither in the board's hint span nor in the family carveout window it scans (`0x205000000` + 32 MB, minus the `DENY` apertures) | widen the board row's `window`/`window_size`; the hint span on A14 is already the whole unclaimed gap between the two `DENY` records, so a miss means the firmware registry moved, not that the window is too small |
+| `wrong DART: this SoC publishes another board's DART` | the SoC is not the one the row claims (`AppleT8020DART` absent, another `AppleT80xxDART` present), so the firmware patch would target a stream the monitor was never described for | correct the board row; do not force the run |
+| warning `AppleT8020DART not confirmed` | the registry did not publish the DART node or its `compatible` | not fatal: the install checks below still decide. Record the probe line from a real device and tighten the row once it is known |
 | `unique firmware virtual base` fails (`fits != 1`) | the firmware on 27.x relocated its data segment, or the transposed decode is wrong for this build | dump the four registry fields and compare against the A13 layout |
 | `patchfinder did not find the TTBR1 load path` | firmware generation changed between G13 builds | anchor on `msr TTBR1_EL1` alone and walk forward |
-| `the GPU never installed the PTE` | display never re-read TTBR1 | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires at 1 s |
+| `the GPU did not install the PTE within 4000 ms` | display never re-read TTBR1, or the patch never reached the firmware pages | confirm the `IOMobileFramebuffer` connection opened; the suspend/resume nudge fires every second, four times. The wait is bounded so this fails instead of hanging |
+| `the installed PTE does not read back` | the GPU ran the shellcode but the store did not land where we expect | re-check the `target_gfx_addr` computation against the A13 formula |
+| `the installed PTE is gone; re-arming the patch` then a failed write | something rewrote the forged entry — the one thing §7.1 says should not happen | the write fails rather than corrupting state; a repair that does not take is the signal that the model is wrong on this build |
 | `did not read back identically` | the PTE was installed but the window does not alias the L3 table | re-check the `target_gfx_addr` computation against the A13 formula |
 | fault or panic on the first `kwrite64` to the alias | SPTM re-validates EL1 leaf mappings against PAPT at TLB fill; see §7 | this is the one structural unknown in the port — move the *data* store into the firmware (§7) instead of installing a PTE for it |
+
 | trust-cache upload reports success but nothing is trusted; `txm_trustcache_root` reads as nonsense | XPF had no TXM image, so `staticTxmBase` was 0 and `txmSlide` came out as the whole runtime base (§3) | the seam now pins both bases; check its `pinned unslid firmware bases` line in the log, and re-derive with `tools/firmware/bases.py` if the build is not 27.0.x |
 | the module runs on an A15, or on any CPU the plist says it excludes | `DPSupportInclude` is consulted *after* the `DPSupportedDevices` check and a set with no `Devices` matches every device, so `[{Builds = (24A446)}]` beside `DPSupportedDevices = (A14)` means "every device, on 24A446" — it re-admits exactly the CPUs the plist had just excluded | every support set carries `Devices` as well as `Builds`; `tools/chain/plist_check.py` warns about the unscoped shape and `test_plist_check.py` asserts the shipped plists refuse A15/A16 (recorded below) |
 
@@ -280,6 +294,15 @@ They are listed here so the first on-device run is read correctly.
    `physwritebuf` a firmware copy rather than a PTE install. That is slower per
    write and needs a signalling channel, but it does not depend on the model
    above at all.
+
+   The consequence of the model is at least measured rather than assumed:
+   `sptm_bypass_init()` re-reads the forged PTE after the first physical write and
+   refuses to publish `physwritebuf` if it is gone, and every `gfx_g13_write()`
+   re-checks it and re-arms the patch once before failing. A model that is wrong
+   in the benign direction (SPTM normalises the entry, writes still work) is
+   repaired; a model wrong in the other direction fails at the first check with a
+   log line instead of corrupting a page table.
+
 2. **The GPU registry address on A14.** `0x206050000` is the A13 address, tried
    first and then scanned for over 32 MB. The DeviceTree for `d53g` is an Apple
    flat ADT stream, not FDT, and it is now decoded
@@ -295,11 +318,19 @@ They are listed here so the first on-device run is read correctly.
    | `0x206110000` | `0x2f0000` | `0x206400000` |
 
    The A13 registry page sits exactly at the end of the first GPU window, and the
-   A14 window ends on the same address, so `0x206050000` is the correct first
-   guess for A14 as well and the 32 MB scan around it covers both windows. What
-   the DeviceTree cannot say is *which page inside/after the aperture* holds the
-   firmware registry, because the registry is written by the GPU firmware at
-   boot, not by the device tree. That is still the runtime scan's job.
+   A14 window ends on the same address, so `0x206050000` is a defensible first
+   guess for A14 as well. What the DeviceTree cannot say is *which page
+   inside/after the aperture* holds the firmware registry, because the registry is
+   written by the GPU firmware at boot, not by the device tree. That is still the
+   runtime scan's job.
+
+   The code now reflects this rather than repeating the A13 constants: the A14
+   row's hint is the whole `0x206050000 … 0x206110000` gap (12 pages, the only
+   part of the block the kernel does not deny), and the two `DENY` spans are
+   filtered in `gfx_page_denied()` before anything is mapped, so the 32 MB scan
+   never touches an aperture whose first symptom would be a fault in our own
+   process rather than a failed read.
+
 
 3. **That the port compiles.** No iOS toolchain on this host, and the Dopamine
    fork's Actions are not running, so the framework target has only been
@@ -322,12 +353,20 @@ Same three offsets, same PTE, same window. If the A13 run reproduces
 verification are all correct, and the only open variables for A14 are the
 registry address and the firmware virtual base.
 
-**Step 2 — A14/27.0.1.** On iPhone13,2/13,3, `gfx_g13_report()` prints the
-registry PA, text PA/VA, data window and the three patchfinder offsets. Those
-numbers should be recorded in `A14-24A446-BYPASS.md` next to the 24A5390f set,
-and cross-checked against a second device of the same build: identical firmware
-PAs across two boots would be surprising and would mean the scan is matching the
-wrong page.
+**Step 2 — A14/27.0.1.** On iPhone13,2/13,3, `gfx_g13_probe_environment()` runs
+first and prints the DART class and `compatible`, the CTRR node count, the
+`IOAccelerator` subclass and its nearest DART ancestor — the four facts the
+static model says decide the write, and the ones `A14-24A446-BYPASS.md`'s
+prediction table tests. Then `gfx_g13_report()` prints the registry PA, text
+PA/VA, data window, the three patchfinder offsets and whether the forged PTE is
+still live. Those numbers should be recorded in `A14-24A446-BYPASS.md` next to the
+24A5390f set, and cross-checked against a second device of the same build:
+identical firmware PAs across two boots would be surprising and would mean the
+scan is matching the wrong page.
+
+Then, in order: PAPT write verification, `physrw_pte` init, a trust cache upload
+of a known binary, `launchdhook` in a spawned process. Any panic before step 3
+finishes argues for the C1/C2 fallback rather than more surgery on the GPU path.
 
 Then, in order: PAPT write verification, `physrw_pte` init, a trust cache upload
 of a known binary, `launchdhook` in a spawned process. Any panic before step 3
