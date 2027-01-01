@@ -40,6 +40,7 @@ jobs:
 
       - name: Tools this suite expects
         run: |
+          # Hard requirements: each of these has to work or the job fails.
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           clang --version | head -n 1
@@ -47,7 +48,7 @@ jobs:
             if command -v "$tool" >/dev/null 2>&1; then
               echo "found $tool"
             else
-              echo "::warning::$tool is missing; harnesses that need it will be skipped"
+              echo "optional tool $tool is absent; harnesses that need it skip themselves"
             fi
           done
 
