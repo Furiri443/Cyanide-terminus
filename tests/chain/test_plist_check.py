@@ -300,15 +300,28 @@ class RepositoryPlistTests(unittest.TestCase):
     SPTM = os.path.join(REPO, os.pardir, "Dopamine", "Application", "Dopamine",
                         "Exploits", "SPTMBypass", "Info.plist")
 
+    def need_dopamine(self):
+        # The PPL stage is a module of the Dopamine fork, which is a sibling
+        # checkout locally and absent on a runner. Its plist is then simply not
+        # part of what this repository ships, so there is nothing to assert.
+        if not os.path.exists(self.SPTM):
+            self.skipTest("no sibling Dopamine checkout")
+
+    def shipped(self):
+        """Both plists here, or only Terminus when the fork is somewhere else."""
+        return [path for path in (self.TERMINUS, self.SPTM) if os.path.exists(path)]
+
     def test_terminus_is_a_kernel_module(self):
         problems, _ = check_path(self.TERMINUS)
         self.assertEqual(problems, [])
 
     def test_sptm_bypass_is_a_ppl_module(self):
+        self.need_dopamine()
         problems, _ = check_path(self.SPTM)
         self.assertEqual(problems, [])
 
     def test_sptm_bypass_supports_the_a14_builds(self):
+        self.need_dopamine()
         with open(self.SPTM, "rb") as handle:
             info = plistlib.load(handle)
         for build in ("24A437", "24A446", "24A5390f"):
@@ -316,7 +329,7 @@ class RepositoryPlistTests(unittest.TestCase):
                 info, "iPhone13,3", "27.0.1", build)["default"], build)
 
     def test_the_chain_runs_on_every_a14_iphone(self):
-        for path in (self.TERMINUS, self.SPTM):
+        for path in self.shipped():
             with open(check_path_file(path), "rb") as handle:
                 info = plistlib.load(handle)
             for machine in ("iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4"):
@@ -326,7 +339,7 @@ class RepositoryPlistTests(unittest.TestCase):
     def test_the_chain_does_not_run_on_a_later_cpu(self):
         # An A15 has no kernel exploit on iOS 27, and the PPL stage is AGX G13
         # firmware: running either one on a later SoC is a crash, not a no-op.
-        for path in (self.TERMINUS, self.SPTM):
+        for path in self.shipped():
             with open(check_path_file(path), "rb") as handle:
                 info = plistlib.load(handle)
             for machine in ("iPhone14,2", "iPhone14,5", "iPhone15,2", "iPhone16,1"):
@@ -339,7 +352,7 @@ class RepositoryPlistTests(unittest.TestCase):
         # is what makes it useful for a build whose version string lags, and it
         # is why the pairing here matters: 26.6 shipped 23G93.
         pairs = (("26.6", "23G93"), ("27.3", "24D50"), ("28.0", "25A100"))
-        for path in (self.TERMINUS, self.SPTM):
+        for path in self.shipped():
             with open(check_path_file(path), "rb") as handle:
                 info = plistlib.load(handle)
             for ios, build in pairs:
@@ -347,7 +360,7 @@ class RepositoryPlistTests(unittest.TestCase):
                     info, "iPhone13,3", ios, build)["default"], (path, ios))
 
     def test_no_shipped_plist_has_an_unscoped_support_set(self):
-        for path in (self.TERMINUS, self.SPTM):
+        for path in self.shipped():
             _, warnings = check_path(path)
             offending = [warning for warning in warnings
                          if "applies to every device" in warning]
