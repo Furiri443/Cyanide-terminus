@@ -338,11 +338,20 @@ class StubCoverage(unittest.TestCase):
     """`tools/syntaxcheck` cannot check a file whose includes it cannot resolve."""
 
     def test_every_system_include_has_a_stub(self):
+        """Every include in the module, headers included.
+
+        Only the two `.c` files were scanned at first, which left the headers
+        uncovered - and a header is where an include is most likely to be added
+        without anyone noticing that the compiler-free check has stopped
+        reaching the file that uses it.
+        """
         missing = []
-        for path in (GFX_C, BYPASS_C):
-            for include in re.findall(r"#include\s+<([^>]+)>", read(path)):
+        for name in sorted(os.listdir(MODULE)):
+            if not name.endswith((".c", ".h")):
+                continue
+            for include in re.findall(r"#include\s+<([^>]+)>", read(os.path.join(MODULE, name))):
                 if not os.path.exists(os.path.join(STUBS, include)):
-                    missing.append(f"{os.path.basename(path)}: <{include}>")
+                    missing.append(f"{name}: <{include}>")
         self.assertEqual(missing, [], "add the stub file, or the check stops covering these sources")
 
     def test_the_module_does_not_include_the_wide_util_header_unused(self):
