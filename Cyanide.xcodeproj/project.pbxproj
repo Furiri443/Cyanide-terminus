@@ -53,6 +53,8 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				"kexploit/Terminus/Info.plist",
+				"kexploit/Terminus/README.md",
 			);
 			target = AAA297762F72D439000B5902 /* Cyanide */;
 		};

@@ -119,6 +119,13 @@ jobs:
           fi
           echo "==> Xcode $best_version with iPhoneOS SDK $sdk is usable"
 
+      - name: No two producers for one bundled file
+        # The app copies every member of Cyanide/ into the bundle root, so one
+        # repeated Info.plist or README.md is "Multiple commands produce" at the
+        # end of xcodebuild, naming the output and not the pair of inputs.  Here
+        # it costs a second and names both.
+        run: python3 tools/chain/bundle_collisions.py
+
       - name: Build the Release IPA
         run: ./build.sh
 

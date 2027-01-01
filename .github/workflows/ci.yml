@@ -29,6 +29,13 @@ jobs:
         # this is only a real gate on a machine (or runner) that has both trees.
         run: python tools/chain/gen_terminus_target.py --check
 
+      - name: The app bundle has no two producers for one file
+        # The app target uses a synchronized folder: every member is copied into
+        # Cyanide.app/ itself, so a second Info.plist or README.md anywhere under
+        # Cyanide/ is "error: Multiple commands produce ...", reported at the end
+        # of an eighteen-second xcodebuild and only on a machine with Xcode.
+        run: python tools/chain/bundle_collisions.py
+
       - name: Toolchain-free tests
         run: python tools/ci/run_windows_tests.py
 
