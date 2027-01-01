@@ -28,6 +28,35 @@ def otool(path, flag):
                           text=True, timeout=120)
 
 
+def listing_sections(text):
+    """How many __TEXT/__DATA sections `otool -l` reported."""
+    return len(re.findall(r"^  sectname __", text, re.M))
+
+
+def listing_uuid(text):
+    """The LC_UUID payload, undashed and uppercase, or None.
+
+    `otool -l` prints it the way it is displayed - `1693386C-1F3A-346B-...` -
+    while the load command and `analyze.py` carry the raw 16 bytes, so the
+    dashes have to come off before the two can be compared.
+    """
+    match = re.search(r"^\s*uuid ([0-9A-Fa-f-]+)", text, re.M)
+    return match.group(1).replace("-", "").upper() if match else None
+
+
+def compare(path, listing_text):
+    """(ok, message) for one image against its `otool -l` output."""
+    macho = analyze.MachO(pathlib.Path(path).read_bytes())
+    sections = listing_sections(listing_text)
+    uuid = listing_uuid(listing_text)
+    ok = sections == len(macho.sections)
+    if uuid and macho.uuid:
+        ok = ok and uuid == macho.uuid.upper()
+    return ok, (f"{os.path.basename(path)}: sections {len(macho.sections)} vs "
+                f"otool {sections}, uuid {macho.uuid} vs {uuid} "
+                f"{'ok' if ok else 'MISMATCH'}")
+
+
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
     directory = pathlib.Path(argv[0]) if argv else pathlib.Path(".work/sptm")
@@ -44,21 +73,13 @@ def main(argv=None):
 
     failed = 0
     for path in binaries:
-        macho = analyze.MachO(pathlib.Path(path).read_bytes())
         listing = otool(path, "-l")
         if listing.returncode != 0:
             print(f"{os.path.basename(path)}: otool failed")
             failed += 1
             continue
-        sections = len(re.findall(r"^  sectname __", listing.stdout, re.M))
-        uuids = re.findall(r"uuid ([0-9A-Fa-f ]+)", listing.stdout)
-        otool_uuid = uuids[0].replace(" ", "").upper() if uuids else None
-        ok = sections == len(macho.sections)
-        if otool_uuid and macho.uuid:
-            ok = ok and otool_uuid == macho.uuid.upper()
-        print(f"{os.path.basename(path)}: sections {len(macho.sections)} vs "
-              f"otool {sections}, uuid {macho.uuid} vs {otool_uuid} "
-              f"{'ok' if ok else 'MISMATCH'}")
+        ok, message = compare(path, listing.stdout)
+        print(message)
         failed += 0 if ok else 1
     return 1 if failed else 0
 

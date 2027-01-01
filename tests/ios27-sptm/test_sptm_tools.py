@@ -26,6 +26,7 @@ import inventory  # noqa: E402
 import pipeline  # noqa: E402
 import presence  # noqa: E402
 import slicer  # noqa: E402
+import xcheck  # noqa: E402
 
 BASE = 0x100004000
 STRINGS = [b"SPTM-820.0.16|2026-07-10:21:28:53.721404|",
@@ -261,6 +262,48 @@ class PresenceMatrix(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("| `dispatch_cmd_handler` | yes |", text)
         self.assertIn("| `cputrace.c` | **absent** |", text)
+
+
+class OtoolCrossCheck(unittest.TestCase):
+    """The apples-to-apples comparison against `otool -l` output."""
+
+    # Real shape of the lines, including the dashed uuid.
+    LISTING = """\
+Load command 3
+          cmd LC_UUID
+      cmdsize 24
+         uuid 1693386C-1F3A-346B-906D-804E7138B2F1
+Load command 5
+      cmd LC_SEGMENT_64
+     segname __TEXT
+  sectname __cstring
+   segname __TEXT
+  sectname __const
+   segname __TEXT
+"""
+
+    def test_a_dashed_otool_uuid_matches_the_raw_one(self):
+        self.assertEqual(xcheck.listing_uuid(self.LISTING),
+                         "1693386C1F3A346B906D804E7138B2F1")
+        self.assertIsNone(xcheck.listing_uuid("no uuid here"))
+
+    def test_the_section_count_comes_from_the_sectname_lines(self):
+        self.assertEqual(xcheck.listing_sections(self.LISTING), 2)
+
+    def test_a_matching_listing_passes_and_a_short_one_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp, "image.bin")
+            path.write_bytes(sample(string_ref_words(0, 0)))
+            ok, message = xcheck.compare(path, self.LISTING)
+        self.assertTrue(ok, message)
+        self.assertIn("sections 2 vs otool 2", message)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp, "image.bin")
+            path.write_bytes(sample(string_ref_words(0, 0)))
+            ok, message = xcheck.compare(
+                path, self.LISTING + "  sectname __extra\n")
+        self.assertFalse(ok)
+        self.assertIn("MISMATCH", message)
 
 
 class PipelineRun(unittest.TestCase):

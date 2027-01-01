@@ -1,12 +1,14 @@
 # CI/CD
 
-Two workflows run on GitHub Actions. Nothing here needs a Mac in the loop: the
-tests are static Python, and the IPA is built on a GitHub-hosted macOS runner.
+Three workflows run on GitHub Actions. Nothing here needs a Mac in the loop:
+the tests are static Python, and the IPA is built on a GitHub-hosted macOS
+runner.
 
 | Workflow | File | Runs on | Does |
 | --- | --- | --- | --- |
 | **CI** | `.github/workflows/ci.yml` | every push and pull request | Windows job: kernel manifest + toolchain-free tests. macOS job: the harnesses that need clang/xcrun/bash, `gen_support_matrix.py --check`, then the whole suite with `--all`. |
 | **Build IPA** | `.github/workflows/build-ipa.yml` | every push to `main`, tags `v*` / `beta-*`, pull requests that touch the app, or a manual run | Builds the unsigned arm64e Release IPA with `./build.sh`, verifies it, uploads it as an artifact, and publishes a GitHub Release when it was a tag or an explicit opt-in. |
+| **SPTM Analysis** | `.github/workflows/sptm-analysis.yml` | manual run, or weekly | Slices the SPTM monitor out of each build's IPSW, decodes it, diffs it against the previous build and publishes the report as an artifact. |
 
 ## Build IPA
 
@@ -106,3 +108,35 @@ python tools/ci/run_windows_tests.py --list     # what would run
 `tests/ci/test_workflows.py` pins the guarantees in this document (runner
 labels, the `./build.sh` path, every artifact gate, the release opt-in), so a
 workflow edit that weakens them fails locally without any toolchain.
+
+## SPTM Analysis
+
+`Firmware/sptm.<soc>.release.im4p` is not encrypted, and it is small: ~190 KB
+inside an 11 GB archive. The job therefore fetches the zip central directory
+and that one member over HTTP range requests instead of downloading an IPSW,
+decodes the IM4P (LZFSE) to a Mach-O, and diffs consecutive builds by
+32-byte code-block hash - the image has no `LC_FUNCTION_STARTS` and `__text`
+moves between builds, so an address-based diff would be noise.
+
+```sh
+gh workflow run sptm-analysis.yml \
+  -f machine=iPhone13,2 \
+  -f builds="24A437 24A446 24B119 24C101"
+
+# beta builds are not on Apple's CDN; import them from a restore folder
+gh workflow run sptm-analysis.yml \
+  -f builds="24A5390f 24A437" \
+  -f local_build=24A5390f -f local_file=path/in/repo/sptm.t8101.release.im4p
+```
+
+The run publishes `report.md` (inventory, string deltas, labelled rewritten
+windows) and cross-checks the hand-written Mach-O parser against Apple's own
+`otool -l` on the same runner. Locally the same pipeline is:
+
+```sh
+python tools/sptm/pipeline.py --builds 24A437 24A446 --out .work/sptm
+python tools/sptm/presence.py --needles-file tools/sptm/needles-820.txt \
+  --binaries b4=.work/sptm/sptm-iPhone132-24A5390f.bin --markdown
+```
+
+`SPTM-BYPASS-ANALYSIS.md` is the analysis this workflow exists to regenerate.
