@@ -238,10 +238,9 @@ trusted.
 | `PAPT_RANGE_ALLOCATE_BACKWARD cannot coexist with other flags` | **absent** | **absent** | **absent** | **absent** | yes |
 | `reserved VA range must not have a physical address` | **absent** | **absent** | **absent** | **absent** | yes |
 
-Two rows come from `analyze.py strings --grep T8020` and are listed here for
-completeness because they are the only new DART violations; they are appended
-after `VIOLATION_T8020_DART_INVALID_TLB_OP_INDEX`, so every earlier enum value
-keeps its index across all five builds.
+The two T8020 DART rows are the only DART violations that appear in this
+series: they are appended after `VIOLATION_T8020_DART_INVALID_TLB_OP_INDEX`,
+so every earlier enum value keeps its index across all five builds.
 
 ## 5. Ranked candidates for a 24A5390f SPTM bypass
 

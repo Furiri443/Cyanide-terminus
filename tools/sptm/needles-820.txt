@@ -36,6 +36,10 @@ assert 'region_size >= SPTM_PAGE_SIZE' failed.
 non-canonical or unaligned output address
 iommu_set_page_pinned_state
 hib_validate_io_buffer_page
+# the only two DART violations appended in this release (index order is
+# otherwise unchanged), on the XNU-facing T8020 DART table
+VIOLATION_T8020_DART_PS_WR_DIS_RACE
+VIOLATION_T8020_DART_SID_TRANSLATION_DISABLED
 
 # --- 820.40.24 (27.2): UAT/DART synchronisation hardening -----------------
 uat_dekker_gate_lock
