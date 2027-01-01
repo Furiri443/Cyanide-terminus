@@ -6,7 +6,7 @@ tests are static Python, and the IPA is built on a GitHub-hosted macOS runner.
 | Workflow | File | Runs on | Does |
 | --- | --- | --- | --- |
 | **CI** | `.github/workflows/ci.yml` | every push and pull request | Windows job: kernel manifest + toolchain-free tests. macOS job: the harnesses that need clang/xcrun/bash, `gen_support_matrix.py --check`, then the whole suite with `--all`. |
-| **Build IPA** | `.github/workflows/build-ipa.yml` | tags `v*` / `beta-*`, pull requests that touch the app, or a manual run | Builds the unsigned arm64e Release IPA with `./build.sh`, verifies it, uploads it as an artifact, and publishes a GitHub Release when it was a tag or an explicit opt-in. |
+| **Build IPA** | `.github/workflows/build-ipa.yml` | every push to `main`, tags `v*` / `beta-*`, pull requests that touch the app, or a manual run | Builds the unsigned arm64e Release IPA with `./build.sh`, verifies it, uploads it as an artifact, and publishes a GitHub Release when it was a tag or an explicit opt-in. |
 
 ## Build IPA
 
@@ -38,7 +38,8 @@ names SDK 27.1 in the shipped binary.
 
 Each artifact ships with `SHA256SUMS.txt` and `build-info.txt` (version, bundle
 version, archs, sdk/minos, Xcode, iOS SDK, runner, commit, size, `signed: no`).
-Artifacts expire after 30 days; a release is permanent.
+Artifacts expire after 30 days; a release is permanent. Every push to `main`
+builds one, so the newest commit always has a downloadable, verified IPA.
 
 ### Publish a release
 

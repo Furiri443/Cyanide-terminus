@@ -120,6 +120,8 @@ class BuildWorkflow(unittest.TestCase):
         self.assertIn("push:", triggers)
         self.assertIn('- "v*"', triggers)
         self.assertIn('- "beta-*"', triggers)
+        self.assertIn("branches:", triggers)
+        self.assertIn("- main", triggers)
         self.assertIn("gh release create", BUILD)
         self.assertIn("gh release upload", BUILD)
         self.assertIn("--clobber", BUILD)
