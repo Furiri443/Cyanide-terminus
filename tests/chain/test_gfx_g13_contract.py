@@ -251,6 +251,50 @@ class WindowIdentity(unittest.TestCase):
         self.assertIn("kvtophys(gGfx.info.target_rw_mapping)", body)
 
 
+class NamedGiveUps(unittest.TestCase):
+    """Every way the install path can give up has to say which read failed.
+
+    The run that reaches a phone has one job: name the assumption that was
+    wrong. A bare `return -1` costs a reboot-and-retry cycle, and after a panic
+    it costs the whole run, because the process's stderr goes with it. So each
+    give-up in the functions the install path runs has to be preceded by a
+    gfx_log() that names the value it read - seven different kernel walks can
+    each return nothing on a build whose offsets moved, and the log has to say
+    which one did.
+    """
+
+    FUNCTIONS = ("gfx_build_tables", "gfx_patch_firmware", "gfx_g13_install",
+                 "gfx_g13_write")
+
+    def unnamed(self, name, source):
+        body = function_body(source, name)
+        self.assertIsNotNone(body, name)
+        lines = body.splitlines()
+        found = []
+        for index, line in enumerate(lines):
+            if "return -1;" not in line:
+                continue
+            window = "\n".join(lines[max(0, index - 6):index + 1])
+            if "gfx_log(" not in window:
+                found.append(f"{name}:{index + 1}: {line.strip()}")
+        return found
+
+    def test_every_give_up_in_the_install_path_names_a_value(self):
+        source = read(GFX_C)
+        problems = []
+        for name in self.FUNCTIONS:
+            problems += self.unnamed(name, source)
+        self.assertEqual(problems, [])
+
+    def test_the_check_sees_a_silent_give_up(self):
+        """The rule is only worth having if it fails on the shape it forbids."""
+        sample = ("\nstatic int f(void)\n{\n\tif (x) return -1;\n\tgfx_log(\"a\");\n"
+                  "\treturn -1;\n\treturn 0;\n}\n")
+        found = self.unnamed("f", sample)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("if (x) return -1;", found[0])
+
+
 class Teardown(unittest.TestCase):
     def setUp(self):
         self.source = read(GFX_C)
