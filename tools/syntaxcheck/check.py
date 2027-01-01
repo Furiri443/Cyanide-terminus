@@ -36,6 +36,13 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 STUBS = os.path.join(HERE, "stubs")
 
 SEAM = os.path.join(REPO, "Cyanide", "kexploit", "terminus_dopamine.c")
+CHAIN_BACKEND = os.path.join(REPO, "Cyanide", "kexploit", "terminus_chain_backend.m")
+CHAIN_INCLUDES = (
+    os.path.join(REPO, "Cyanide", "kexploit"),
+    os.path.join(REPO, "Cyanide", "terminus", "sources", "krw"),
+    os.path.join(REPO, "Cyanide", "terminus", "sources", "kaslr"),
+    os.path.join(REPO, "Cyanide", "terminus", "third_party", "libgrabkernel2", "include"),
+)
 MODULE_SOURCES = ("gfx_g13.c", "sptm_bypass.c")
 MODULE_DEFAULT = os.path.join(
     os.path.dirname(REPO), "Dopamine", "Application", "Dopamine", "Exploits", "SPTMBypass")
@@ -59,6 +66,8 @@ def targets(args):
     found = []
     if os.path.exists(SEAM):
         found.append((SEAM, []))
+    if os.path.exists(CHAIN_BACKEND):
+        found.append((CHAIN_BACKEND, list(CHAIN_INCLUDES)))
 
     module_dir = args.module or (MODULE_DEFAULT if os.path.isdir(MODULE_DEFAULT) else None)
     if module_dir:

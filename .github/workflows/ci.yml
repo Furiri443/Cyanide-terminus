@@ -19,6 +19,16 @@ jobs:
       - name: Kernel manifest matches the device profiles
         run: python tools/terminus/gen_kernel_manifest.py --check
 
+      - name: Chain module contract
+        # The exploit module is built by Dopamine, not by this repository, so
+        # nothing else here would notice a plist that discovery refuses.
+        run: python tools/chain/plist_check.py Cyanide/kexploit/Terminus/Info.plist
+
+      - name: Chain target is in the Dopamine project
+        # No-ops with a message when the sibling Dopamine checkout is absent, so
+        # this is only a real gate on a machine (or runner) that has both trees.
+        run: python tools/chain/gen_terminus_target.py --check
+
       - name: Toolchain-free tests
         run: python tools/ci/run_windows_tests.py
 

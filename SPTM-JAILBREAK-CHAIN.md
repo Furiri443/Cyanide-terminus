@@ -159,14 +159,38 @@ anything else it logs and leaves the zeros.
   A14 profiles for
 
 The Termius seam (`Cyanide/kexploit/terminus_dopamine.c`) is compiled into the
-kernel-exploit stage. It is guarded by `__has_include(<libjailbreak/primitives.h>)`,
-so the Cyanide app build is unaffected and produces an empty object.
+`Terminus` kernel-exploit stage. It is guarded by
+`__has_include(<libjailbreak/primitives.h>)`, so the Cyanide app build is
+unaffected and produces an empty object.
 
-To stand this up, the `Terminus` kernel-exploit target needs Cyanide's backend
-compiled into it — `terminus_backend.m`, `krw.m`, `ksafe.m`, `kutils.m`,
-`offsets.m`, `terminus_proc_lookup.*`, `vnode.m`, `xpaci.m` — plus
-`terminus_dopamine.c`. Because those sources live in a separate repository, add
-them to that target by path rather than copying them; a copy will drift.
+`Terminus` is a second `com.apple.product-type.framework` target, also modelled
+on `Titan`, that compiles the app-free half of Termius:
+
+| what | where |
+| --- | --- |
+| the seam | `Cyanide/kexploit/terminus_dopamine.c` |
+| the chain backend | `Cyanide/kexploit/terminus_chain_backend.m` — `init` / `kreadbuf` / `kwritebuf` / `deinit` / `is_ready` / `info`, and the kernelcache staging |
+| the ANE carrier | `Cyanide/terminus/sources/krw/*.m` minus `duo_milestone.m` and `duo_worker_io.m` (the Duo SpringBoard session and its socket worker are the app's, and they are the only files that call `terminus_backend_*`) |
+| the layout | `Cyanide/terminus/sources/kaslr/*.c` |
+| the downloader | `Cyanide/terminus/third_party/libgrabkernel2/src/*.m` |
+| the ANE templates | `Cyanide/terminus/resources/*.hwx`, copied as framework resources |
+
+Those sources live in a separate repository, so the target references them by
+path (`$(SRCROOT)/../../Cyanide-terminus/...`) rather than by copying them; a
+copy drifts. Because the target is a ~340-line insertion into a 200 KB
+`project.pbxproj`, it is generated:
+
+```sh
+python tools/chain/gen_terminus_target.py --write     # add or refresh
+python tools/chain/gen_terminus_target.py --check     # gate (no-op without the Dopamine checkout)
+```
+
+The generator derives the source list from those directories — a new `krw_*.m`
+joins the framework on its own, the `.hwx` list cannot fall behind — and it
+re-validates the result (unique object ids, no dangling reference, balanced
+braces, matching section markers) before writing. `tools/chain/plist_check.py`
+covers the other half of the contract, the discovery rules in `-[DOExploit
+isSupported]`. Both run in CI.
 
 ---
 
@@ -202,6 +226,17 @@ original PTE and closes the framebuffer connection.
 | `did not read back identically` | the PTE was installed but the window does not alias the L3 table | re-check the `target_gfx_addr` computation against the A13 formula |
 | fault or panic on the first `kwrite64` to the alias | SPTM re-validates EL1 leaf mappings against PAPT at TLB fill; see §7 | this is the one structural unknown in the port — move the *data* store into the firmware (§7) instead of installing a PTE for it |
 | trust-cache upload reports success but nothing is trusted; `txm_trustcache_root` reads as nonsense | XPF had no TXM image, so `staticTxmBase` was 0 and `txmSlide` came out as the whole runtime base (§3) | the seam now pins both bases; check its `pinned unslid firmware bases` line in the log, and re-derive with `tools/firmware/bases.py` if the build is not 27.0.x |
+| the module runs on an A15, or on any CPU the plist says it excludes | `DPSupportInclude` is consulted *after* the `DPSupportedDevices` check and a set with no `Devices` matches every device, so `[{Builds = (24A446)}]` beside `DPSupportedDevices = (A14)` means "every device, on 24A446" — it re-admits exactly the CPUs the plist had just excluded | every support set carries `Devices` as well as `Builds`; `tools/chain/plist_check.py` warns about the unscoped shape and `test_plist_check.py` asserts the shipped plists refuse A15/A16 (recorded below) |
+
+`DPSupportInclude` scoping is worth spelling out because it was the one real bug
+the plists had. `-[DOExploit isSupported]` (`Application/Dopamine/Jailbreak/DOExploit.m`)
+runs in this order: ranges → `DPSupportedDevices` → include (when the ranges said
+yes and the device check said no) or exclude (when they said yes). The include
+list exists to rescue a build whose version string lags the range, and it does so
+for *every* device unless the set names its own `Devices`. A chain whose stages
+are AGX G13 firmware and an A14 ANE carrier therefore cannot leave that set
+unscoped: on an A15 it does not degrade, it panics inside someone else's
+firmware.
 
 Fallbacks, ranked in `SPTM-BYPASS-ANALYSIS.md`, if the GPU path does not
 resolve on 27.x: **C1** T8020 DART page-service write-disabled race, **C2**
