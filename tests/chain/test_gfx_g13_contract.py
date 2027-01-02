@@ -682,6 +682,22 @@ class StructuralDerivation(unittest.TestCase):
         # The gate is asked silently: dozens of pages are proposed per run.
         self.assertIn("&predicted, false)", body)
 
+    def test_the_scan_prefers_the_image_s_own_table_layout(self):
+        """An ISP image sits in the same arena and has a root of its own; taking
+        that one would put every write through the wrong firmware. The image's
+        `_rtk_page_tables` is one 0x20000 run, so `T + i*0x4000` is tried first
+        and the looser locality test only after it."""
+        body = function_body(self.source, "gfx_scan_arena_for_root")
+        self.assertIsNotNone(body)
+        self.assertIn("for (uint32_t pass = 0; pass < 2; pass++)", body)
+        self.assertIn("contiguous_only", body)
+        self.assertIn("target != first_table + (uint64_t)i * 0x4000", body)
+        self.assertLess(body.index("target != first_table + (uint64_t)i * 0x4000"),
+                        body.index("high - low > GFX_TABLE_LOCALITY"))
+        # And once the segment is known, the search is confined to it.
+        self.assertIn("hi = data_pa + GFX_IMAGE_DATA_SIZE;", body)
+        self.assertIn("gfx_arena_bounds(text_pa, &lo, &hi);", body)
+
     def test_the_arena_scan_runs_only_after_the_named_candidates(self):
         """The scan costs hundreds of mappings. A named candidate costs eight
         reads, so every one of them has to be tried first, and the scan has to

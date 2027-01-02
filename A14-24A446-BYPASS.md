@@ -633,7 +633,7 @@ What replaces it, in the order the evidence supports:
 | confirm it | `__DATA+0x9000` is a page of `"RTKSTACK"`, the linker's fill; nothing else in this image looks like it | a hit that is not a coincidence |
 | name the root | `_rtk_boot_l1` at `__DATA+0x15590` | `data_pa + 0x15590` |
 | name the tables | `_rtk_page_tables` at `__DATA+0x28000` | `data_pa + 0x28000` |
-| if that fails | scan the arena for the shape: eight qwords, each a level-2 descriptor into DRAM, 16 KB aligned, distinct, within 8 MB of one another, entry 7's table mapping the window | the root, wherever the loader put it |
+| if that fails | scan the arena for the shape: eight qwords, each a level-2 descriptor into DRAM, 16 KB aligned, distinct; first `entry i == T + i*0x4000` for one base, then (only if that finds nothing) eight tables within 8 MB of one another; entry 7's table must map the window | the root, wherever the loader put it |
 | if that fails | the text-relative offsets of the earlier runs | which model failed |
 
 The scan is bounded to `text_pa - 32 MB .. text_pa + 32 MB` in 64 KB blocks.
@@ -650,6 +650,22 @@ window at `0xFFFFFFF000000000` — a page of kernel data does not look like that
 and `gfx_root_shape()` still decides. A run whose log says
 `structure: arena scan over N blocks: root is …` has found the root from first
 principles rather than from a table it hoped was in the right place.
+
+There is a trap in that search, and the 18:16 dump is what exposed it: an **ISP
+image sits in the same arena and has its own `_rtk_page_tables` and its own
+root**. Adopting that root would send the forged PTE through the wrong
+firmware's window table — a write that would look like success and land in a
+page the GPU firmware never touches. Two things prevent it:
+
+* when `__DATA` was found by signature, the scan is confined to that segment
+  (`data_pa .. data_pa + 0x9c000`), so only this image's pages are proposed;
+* when it was not, the first pass requires the image's own layout —
+  `_rtk_page_tables` is a single `0x20000` run, so entry *i* is `T + i*0x4000`
+  for one base `T` — and only the second pass relaxes to "tables near each
+  other", which the log names as the guess it is.
+
+The log line distinguishes them: `entry i at T + i*0x4000` against `tables only
+near each other`.
 
 ---
 
