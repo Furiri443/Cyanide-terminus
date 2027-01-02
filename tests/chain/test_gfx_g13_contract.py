@@ -583,6 +583,14 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("using the eight entries read from the image", body)
         self.assertIn("if (info->ttbr_kva == 0 || kreadbuf(", body)
 
+    def test_the_specific_install_is_tried_before_the_generic_pattern(self):
+        """`cmp x0, #0` + b.cond occurs thousands of times; the bl+msr pair does
+        not, so a wrong-but-plausible A13 match must not be able to pre-empt it."""
+        body = function_body(self.source, "gfx_run_patchfinder")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("gfx_patchfinder_msr("),
+                        body.index("0xF100001F /* cmp x0, #0 */"))
+
     def test_the_dsb_hook_is_restored_as_a_dsb(self):
         body = function_body(self.source, "gfx_wait_for_pte")
         self.assertIsNotNone(body)
