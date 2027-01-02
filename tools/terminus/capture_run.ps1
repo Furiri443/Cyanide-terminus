@@ -24,7 +24,11 @@ param(
     # durable log names the build it came from, and a hand-signed install that
     # silently carried an older .app is otherwise invisible: two runs an hour
     # apart produced byte-identical exploit sections that way.
-    [string]$Expect = ""
+    [string]$Expect = "",
+    # Check the IPA and stop. Answers "is this the build I think it is" without
+    # a phone, a cable or an install - which is the question a hand-signed
+    # bundle gets wrong most often.
+    [switch]$Preflight
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,8 +54,56 @@ function Get-BuildStamp {
     return ($match.Line -replace '^\[[^\]]*\] build ', '').Trim()
 }
 
+# The same stamp read out of the IPA itself, before anything is installed. This
+# is the check that actually saves a round trip: signing tools happily re-seal a
+# bundle that was extracted an hour ago, and the phone then reports an exploit
+# section that belongs to the previous build.
+function Get-IpaBuildStamp {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path $Path)) { return $null }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $Path).Path)
+    try {
+        $entry = $zip.Entries |
+            Where-Object { $_.FullName -like "*SPTMBypass.framework/SPTMBypass" } |
+            Select-Object -First 1
+        if (-not $entry) { return $null }
+        $stream = $entry.Open()
+        try {
+            $memory = New-Object System.IO.MemoryStream
+            $stream.CopyTo($memory)
+            # Latin1 (28591) rather than [Encoding]::Latin1: the latter only
+            # exists on .NET Core, and this has to run on Windows PowerShell 5.1.
+            $memory.Position = 0
+            $text = [System.Text.Encoding]::GetEncoding(28591).GetString($memory.ToArray())
+        }
+        finally { $stream.Dispose() }
+    }
+    finally { $zip.Dispose() }
+
+    $match = [regex]::Match($text, '([0-9a-f]{7,40}) built ([A-Z][a-z]{2} [ 0-9]\d \d{4} [0-9:]{8})')
+    if (-not $match.Success) { return $null }
+    return "$($match.Groups[1].Value) built $($match.Groups[2].Value)"
+}
+
 Write-Host "== device"
 Invoke-pmd usbmux list
+
+$ipaBuild = Get-IpaBuildStamp $Ipa
+if ($ipaBuild) {
+    Write-Host "== ipa build: $ipaBuild"
+    if ($Expect -and ($ipaBuild -notlike "*$Expect*")) {
+        Write-Warning "this IPA was not built from $Expect - installing it will reproduce an old run"
+    }
+}
+else {
+    Write-Warning "no build stamp in $Ipa (an SPTMBypass from before the stamp existed)"
+}
+
+if ($Preflight) {
+    Write-Host "== preflight only; nothing installed, nothing captured"
+    exit 0
+}
 
 if (-not $SkipInstall) {
     Write-Host "== install $Ipa"
