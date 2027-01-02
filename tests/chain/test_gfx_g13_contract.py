@@ -696,6 +696,18 @@ class StructuralDerivation(unittest.TestCase):
         self.assertLess(body.index("gfx_scan_arena_for_root("),
                         body.index("gfx_dump_page_tables(text_pa, data_pa)"))
 
+    def test_the_scan_hands_back_where_the_tables_were(self):
+        """`predicted` counts the root's tables that fell inside the section the
+        image names. A scan that found the root and reported none would say the
+        tables are somewhere else, and that line is exactly what the next run is
+        read for."""
+        scan = function_body(self.source, "gfx_scan_arena_for_root")
+        self.assertIsNotNone(scan)
+        self.assertIn("*predicted_out = predicted;", scan)
+
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIn("&window_entry, &predicted))", body)
+
     def test_the_arena_reach_clears_the_isp_image(self):
         """The segment lives past whatever the loader placed first, and on this
         device that is an ISP firmware image measured at 22 MB. A reach that
