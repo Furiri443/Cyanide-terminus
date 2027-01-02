@@ -340,9 +340,15 @@ firmware builds its own tables on.
 
 So the A13 model — a registry page that carries a marker and, behind it, the
 firmware's text/ttbr fields — does not hold on this firmware at all. What does
-hold is the file. `armfw_g13p.im4p` is a Mach-O image that the loader places
-contiguously at `0x8006d4000` (the marker's PA minus `0xA80`, which the 11:33 run
+hold is the file. `armfw_g13p.im4p` is a Mach-O image whose `__TEXT` the loader
+places at `0x8006d4000` (the marker's PA minus `0xA80`, which the 11:33 run
 confirmed byte for byte), and its section table is the map:
+
+> The addresses below are virtual addresses in that image, and the offsets they
+> imply inside each section are still right. What the 18:16 run disproved is that
+> a section's address maps to `text_pa + (address)` — the segments are allocated
+> separately, so only `__TEXT` sits at `text_pa`. See *2027-01-02 18:16* below for
+> the placement that replaces it.
 
 | section | VA | size | in the file |
 | --- | --- | --- | --- |
@@ -359,12 +365,13 @@ confirmed byte for byte), and its section table is the map:
 | `__DATA._rtk_mtab` + `_rtk_power` | `0xffffff8000070000` | `0x608` | data |
 | `__DATA._rtk_page_tables` | `0xffffff8000074000` | `0x20000` | **zero — the L2 tables** |
 
-Two of those rows are the whole model, and both are reachable without a search.
-`_rtk_boot_l1` is eight entries of the TTBR1 root; `_rtk_page_tables` is eight
-16 KB level-2 tables, one per root entry, which is a 512 GB TTBR1 with a 64 GB
-stride — the same geometry the patch already assumes (`GFX_TT_L1_SHIFT` 36,
-entry 7 = `0xFFFFFFF000000000`). Neither is in the file, because the boot loader
-fills them.
+Two of those rows are the whole model. `_rtk_boot_l1` is eight entries of the
+TTBR1 root; `_rtk_page_tables` is eight 16 KB level-2 tables, one per root entry,
+which is a 512 GB TTBR1 with a 64 GB stride — the same geometry the patch already
+assumes (`GFX_TT_L1_SHIFT` 36, entry 7 = `0xFFFFFFF000000000`). Neither is in the
+file, because the boot loader fills them, so the *offset* each one has inside
+`__DATA` is what the table gives and the segment's base is what a run has to
+find.
 
 Where the loader gets the root is the one instruction sequence this needed, and
 it is in the first text page. `__TEXT` disassembled at VA `0xffffff8000001c78`:
@@ -587,6 +594,60 @@ its own finding — kernel data abort, `esr 0x96000006` (translation fault, leve
 2, read), `far 0x0`, in a task named `jinsb` — and the fact that `far` is zero
 points at a null read from that task's own hook rather than at a firmware
 descriptor this path would have followed.
+
+### 2027-01-02 18:16 — the section table was right, the base under it was wrong
+
+Build `83c9d3b` asked the section table first and got a different failure, and the
+difference is the whole finding. Candidate zero was
+`text_pa + (0x61590 - 0) = 0x800735590`; what came back was not a root and not
+zero:
+
+```
+structure: root candidate 0x800735590 (the section table's _rtk_boot_l1)
+structure: root 0x800735590 holds 0 of 8 distinct level-2 pointers into DRAM
+  root[0] 0x… ldrb w9,[x0,#0x180] …
+```
+
+The entries are *code*. The address `0x800735590` is code from an **ISP
+firmware**, matched byte for byte in `Firmware/isp_bni/adc-pallas-d5x.im4p` —
+payload offset `0x19590`, which is that image's `__TEXT` virtual address
+`0x15590`. And the second dump in the same run says the same thing about the
+next page up: `0x800720000` is exactly `text_pa + 0x4c000`, the first byte past
+`__TEXT`, and what it holds is that ISP image's own header and segment records
+(`+0x7a8..`: `0x10d0000`, `0x10d8000`, `0x1044000`, `0x14ac900` — its `_rtk_boot`
+file offset, `_rtk_page_tables` file offset, `__TEXT` vmsize, `__DATA_CONST` vm).
+
+So the model that failed is the one sentence earlier runs were built on: "the
+image is loaded contiguously, so every VA inside it is `text_pa + (va - va0)`".
+`__TEXT` is at `text_pa` — that part holds, and the firmware's own `0xa40`
+window occurs in `armfw_g13p.im4p` and in no other image this phone ships — but
+the segment *after* it belongs to a different image entirely. Segments are
+allocated separately, and a section address inside `__DATA` is therefore not an
+offset from `__TEXT`.
+
+What replaces it, in the order the evidence supports:
+
+| step | evidence | gives |
+| --- | --- | --- |
+| find `__DATA` | `_rtk_mtab` (VA `0x70000`) is the only run of four qwords in all 55 images the 24A446 restore ships that occurs **once** (`tools/firmware/signature.py`, which exits non-zero if that ever stops being true) | `data_pa = hit - 0x24000` |
+| confirm it | `__DATA+0x9000` is a page of `"RTKSTACK"`, the linker's fill; nothing else in this image looks like it | a hit that is not a coincidence |
+| name the root | `_rtk_boot_l1` at `__DATA+0x15590` | `data_pa + 0x15590` |
+| name the tables | `_rtk_page_tables` at `__DATA+0x28000` | `data_pa + 0x28000` |
+| if that fails | scan the arena for the shape: eight qwords, each a level-2 descriptor into DRAM, 16 KB aligned, distinct, within 8 MB of one another, entry 7's table mapping the window | the root, wherever the loader put it |
+| if that fails | the text-relative offsets of the earlier runs | which model failed |
+
+The scan is bounded to `text_pa - 4 MB .. text_pa + 32 MB` in 64 KB blocks,
+because the ISP image the 18:16 dump found at `__TEXT`'s end is 22 MB long and
+`__DATA` is past it. Every page touched is inside measured DRAM, so a wrong guess
+in there is a page without the bytes being looked for, never a bus error.
+
+The shape scan is worth more than its role as a fallback: it names the root
+without the file at all. Eight 16 KB-aligned DRAM addresses, all distinct, all
+allocated next to each other, all with bits 1:0 set, and the seventh mapping the
+window at `0xFFFFFFF000000000` — a page of kernel data does not look like that,
+and `gfx_root_shape()` still decides. A run whose log says
+`structure: arena scan over N blocks: root is …` has found the root from first
+principles rather than from a table it hoped was in the right place.
 
 ---
 

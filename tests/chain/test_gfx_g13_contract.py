@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Contract tests for the SPTM bypass module's source.
 
 `Dopamine/Application/Dopamine/Exploits/SPTMBypass/` cannot be built on this
@@ -18,7 +18,7 @@ because each of them fails silently in a way no compiler would report:
   here are what has to keep the two ends of that mistake from coming back);
 * the primitive must not be published until the forged PTE has been read back
   after the first physical write, which is the only runtime evidence for the
-  model in `SPTM-BYPASS-ANALYSIS.md` §7;
+  model in `SPTM-BYPASS-ANALYSIS.md` Â§7;
 * teardown has to restore the firmware it patched;
 * every system include the module uses must have a stub, or the compiler-free
   check silently stops covering the file.
@@ -595,14 +595,118 @@ class StructuralDerivation(unittest.TestCase):
         only, and only on the path that found nothing."""
         body = function_body(self.source, "gfx_derive_from_text")
         self.assertIsNotNone(body)
-        self.assertIn("gfx_dump_page_tables(text_pa)", body)
-        self.assertLess(body.index("gfx_root_shape("), body.index("gfx_dump_page_tables(text_pa)"))
+        self.assertIn("gfx_dump_page_tables(text_pa, data_pa)", body)
+        self.assertLess(body.index("gfx_root_shape("),
+                        body.index("gfx_dump_page_tables(text_pa, data_pa)"))
 
         dump = function_body(self.source, "gfx_dump_page_tables")
         self.assertIsNotNone(dump)
         self.assertIn("gfx_pa_is_dram(frame)", dump)
         self.assertIn("GFX_PAGE_TABLES_VA - GFX_IMAGE_VA", dump)
         self.assertIn("GFX_ROOT_ENTRIES", dump)
+
+    def test_the_data_segment_is_found_rather_than_assumed(self):
+        """`text_pa + 0x4c000` is another image's text: the 18:16 run read that
+        address and matched ISP firmware. So `__DATA` is located before any of
+        its sections is named, and a run that cannot find it says so instead of
+        reading a page that belongs to something else."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("uint64_t data_pa = gfx_find_image_data(text_pa);", body)
+        # Offsets from that segment, not from `__TEXT`.
+        self.assertIn("GFX_BOOT_L1_VA - GFX_IMAGE_DATA_VA", body)
+        self.assertIn("GFX_PAGE_TABLES_VA - GFX_IMAGE_DATA_VA", body)
+        # The text-relative reading survives only as the fallback arm.
+        self.assertNotIn("info->data_pa = text_pa +", body)
+
+    def test_the_data_signature_is_the_mtab_head(self):
+        """`_rtk_mtab` is the one run of qwords in the firmware set that occurs
+        once; if the constant in the source were not those bytes, the search
+        would be looking for the wrong thing and would still be believable."""
+        match = re.search(r"kGfxMtabHead\[4\]\s*=\s*\{(.*?)\};", self.source, re.S)
+        self.assertIsNotNone(match)
+        values = [number(v) for v in re.findall(r"0x[0-9A-Fa-f]+ULL", match.group(1))]
+        self.assertEqual(values, [0x803000000002FCCC, 0x0, 0x0, 0x802000000002FCB0])
+
+        # And it is looked for where `_rtk_mtab` starts: a page boundary.
+        match = re.search(r"#define\s+GFX_DATA_MTAB_OFF\s+(0x[0-9A-Fa-f]+)", self.source)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match.group(1), 16) % 0x4000, 0)
+
+    def test_a_signature_hit_is_confirmed_by_the_stack_fill(self):
+        """A qword can match by luck; a page of "RTKSTACK" cannot. The section
+        after `_rtk_mtab` is that fill, and the search only accepts a hit whose
+        next page holds it."""
+        body = function_body(self.source, "gfx_find_image_data")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_DATA_STACK_OFF", body)
+        self.assertIn("GFX_RTK_STACK_FILL", body)
+        self.assertIn("data_pa = hit - GFX_DATA_MTAB_OFF", body)
+
+        match = re.search(r"#define\s+GFX_RTK_STACK_FILL\s+(0x[0-9A-Fa-f]+)", self.source)
+        self.assertIsNotNone(match)
+        # "RTKSTACK", little endian.
+        self.assertEqual(int(match.group(1), 16).to_bytes(8, "little"), b"RTKSTACK")
+
+    def test_the_arena_scans_stay_inside_measured_dram(self):
+        """Every page either scan touches is DRAM, so a wrong guess costs a
+        mapping and not a bus error - the same rule the rest of the search
+        follows."""
+        bounds = function_body(self.source, "gfx_arena_bounds")
+        self.assertIsNotNone(bounds)
+        self.assertIn("0x800000000ULL", bounds)
+        self.assertIn("gGfxDramLimit", bounds)
+
+        for name in ("gfx_find_image_data", "gfx_scan_arena_for_root"):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertIn("gfx_map_phys(base, 0x10000)", body)
+            if name == "gfx_scan_arena_for_root":
+                self.assertIn("gfx_pa_is_dram(page)", body)
+            else:
+                self.assertIn("gfx_pa_is_dram(data_pa)", body)
+
+    def test_the_arena_scan_accepts_nothing_but_the_root_shape(self):
+        """Without the section table there is still one question a page can
+        answer: are its eight qwords level-2 descriptors into DRAM, distinct and
+        adjacent, with entry 7 mapping the window? That is the gate, and the
+        scan only proposes pages to it."""
+        body = function_body(self.source, "gfx_scan_arena_for_root")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_ROOT_ENTRIES", body)
+        self.assertIn("(entry & 0x3) != 0x3", body)
+        self.assertIn("GFX_TABLE_LOCALITY", body)
+        self.assertIn("gfx_pa_is_dram(target)", body)
+        self.assertIn("gfx_root_shape(page, tables_pa, entries, window_table,", body)
+        # The gate is asked silently: dozens of pages are proposed per run.
+        self.assertIn("&predicted, false)", body)
+
+    def test_the_arena_scan_runs_only_after_the_named_candidates(self):
+        """The scan costs hundreds of mappings. A named candidate costs eight
+        reads, so every one of them has to be tried first, and the scan has to
+        be able to fail without stopping the run."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("for (uint32_t c = 0; c < n_candidates"),
+                        body.index("gfx_scan_arena_for_root("))
+        self.assertLess(body.index("if (root_pa == 0)"),
+                        body.index("gfx_scan_arena_for_root("))
+        # And its refusal is not the end: the dump still runs.
+        self.assertLess(body.index("gfx_scan_arena_for_root("),
+                        body.index("gfx_dump_page_tables(text_pa, data_pa)"))
+
+    def test_the_arena_reach_clears_the_isp_image(self):
+        """The segment lives past whatever the loader placed first, and on this
+        device that is an ISP firmware image measured at 22 MB. A reach that
+        stopped short of it would never see `__DATA` and would blame the
+        signature."""
+        match = re.search(r"#define\s+GFX_ARENA_ABOVE\s+(0x[0-9A-Fa-f]+)", self.source)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(int(match.group(1), 16), 0x1600000)
+
+        match = re.search(r"#define\s+GFX_ARENA_BELOW\s+(0x[0-9A-Fa-f]+)", self.source)
+        self.assertIsNotNone(match)
+        self.assertGreater(int(match.group(1), 16), 0)
 
     def test_the_shellcode_goes_where_the_image_says_it_is_free(self):
         body = function_body(self.source, "gfx_find_spare_page")
@@ -700,7 +804,7 @@ class StructuralDerivation(unittest.TestCase):
 
 
 class PersistenceGate(unittest.TestCase):
-    """The PTE the GPU installs is verified, not trusted (§7.4, prediction 3)."""
+    """The PTE the GPU installs is verified, not trusted (Â§7.4, prediction 3)."""
 
     def setUp(self):
         self.source = read(BYPASS_C)
@@ -805,6 +909,118 @@ class NamedGiveUps(unittest.TestCase):
         found = self.unnamed("f", sample)
         self.assertEqual(len(found), 1, found)
         self.assertIn("if (x) return -1;", found[0])
+
+
+class ImageEvidence(unittest.TestCase):
+    """The constants against the image they claim to come from.
+
+    Every other test in this file compares the source with itself. This one opens
+    `armfw_g13p.im4p` and checks the bytes: the marker, the spent slot, the
+    `_rtk_mtab` signature, the "RTKSTACK" fill that confirms it, and the empty
+    `_rtk_boot_l1` section that is why the root has to be searched for rather
+    than read. It skips where the IPSW is not extracted - the point is that on
+    the machine that derives these numbers, they are checked, not remembered.
+    """
+
+    PAYLOAD = 0x60          # image a000 inside the rkosftab container
+    TEXT_FILE = PAYLOAD + 0x4000
+    DATA_FILE = PAYLOAD + 0x50000
+
+    def image(self):
+        roots = [os.environ.get("TERMINUS_IPSW"),
+                 r"D:\TermiusEX\iPhone13,2,iPhone13,3_27.0.1_24A446_Restore"]
+        for root in roots:
+            if not root:
+                continue
+            path = os.path.join(root, "Firmware", "agx", "armfw_g13p.im4p")
+            if os.path.exists(path):
+                return path
+        raise unittest.SkipTest("the 24A446 IPSW is not extracted here")
+
+    def setUp(self):
+        self.source = read(GFX_C)
+        path = self.image()
+        sptm_tools = os.path.join(REPO, "tools", "sptm")
+        if sptm_tools not in sys.path:
+            sys.path.insert(0, sptm_tools)
+        import im4p  # noqa: E402  (after the path is set)
+
+        fields = im4p.load(path)
+        self.payload, _codec = im4p.decode_payload(fields["payload"])
+
+    def qword(self, offset):
+        raw = self.payload[offset:offset + 8]
+        self.assertEqual(len(raw), 8, f"payload ends before {offset:#x}")
+        return int.from_bytes(raw, "little")
+
+    def defines(self):
+        values = {}
+        for name in ("GFX_IMAGE_VA", "GFX_IMAGE_MARKER_VA", "GFX_ROOT_SLOT_VA",
+                     "GFX_IMAGE_DATA_VA", "GFX_IMAGE_DATA_SIZE",
+                     "GFX_BOOT_L1_VA", "GFX_PAGE_TABLES_VA", "GFX_DATA_STACK_OFF",
+                     "GFX_DATA_MTAB_OFF", "GFX_DATA_BOOT_L1_OFF",
+                     "GFX_DATA_TABLES_OFF"):
+            match = re.search(r"#define\s+" + name + r"\s+(0x[0-9A-Fa-f]+)", self.source)
+            self.assertIsNotNone(match, name)
+            values[name] = int(match.group(1), 16)
+        return values
+
+    def test_the_marker_is_at_the_va_the_module_reads(self):
+
+        values = self.defines()
+        offset = self.TEXT_FILE + (values["GFX_IMAGE_MARKER_VA"] - values["GFX_IMAGE_VA"])
+        self.assertEqual(offset, 0x4AE0)
+        self.assertEqual(self.qword(offset), 0x7777777777777700)
+
+    def test_the_stamped_slot_is_zero_in_the_file(self):
+
+        values = self.defines()
+        offset = self.TEXT_FILE + (values["GFX_ROOT_SLOT_VA"] - values["GFX_IMAGE_VA"])
+        self.assertEqual(offset, 0x4C00E)
+        self.assertEqual(self.qword(offset), 0)
+
+    def test_the_data_offsets_are_where_the_sections_are(self):
+
+        values = self.defines()
+        data_va = values["GFX_IMAGE_DATA_VA"] - values["GFX_IMAGE_VA"]
+        self.assertEqual(data_va, 0x4C000)
+        expected = {
+            "GFX_DATA_STACK_OFF": (0x59060, 0x4B434154534B5452),
+            "GFX_DATA_MTAB_OFF": (0x74060, 0x803000000002FCCC),
+            "GFX_DATA_BOOT_L1_OFF": (0x655F0, 0),
+            "GFX_DATA_TABLES_OFF": (0x78060, None),
+        }
+        for name, (offset, first) in expected.items():
+            self.assertEqual(self.DATA_FILE + values[name], offset, name)
+            if first is not None:
+                self.assertEqual(self.qword(offset), first, name)
+
+    def test_the_root_is_empty_in_the_file_so_it_has_to_be_found(self):
+        """`_rtk_boot_l1` is eight zero qwords on disk: the loader writes them at
+        boot. That is the reason no amount of reading the file can place the
+        root, and the reason the shape gate exists."""
+
+        values = self.defines()
+        offset = self.DATA_FILE + values["GFX_DATA_BOOT_L1_OFF"]
+        zeros = self.payload[offset:offset + 0x40]
+        self.assertEqual(len(zeros), 0x40)
+        self.assertEqual(zeros, b"\x00" * 0x40)
+
+    def test_the_file_is_linear_which_is_why_the_arithmetic_looked_right(self):
+        """`__DATA`'s file data begins exactly where `__TEXT`'s ends, so
+        `file = VA + 0x4060` holds across the whole image and `text_pa + 0x4c000`
+        reads as the obvious place for the segment. The 18:16 run found ISP
+        firmware there: a linear file says nothing about where the loader
+        allocated the two segments in DRAM, and that gap is the mistake this
+        test pins down."""
+        self.assertEqual(self.TEXT_FILE + 0x4C000, self.DATA_FILE)
+        # Every section offset agrees with that linear map.
+        self.assertEqual(self.DATA_FILE + self.defines()["GFX_DATA_MTAB_OFF"],
+                         0x4060 + 0x70000)
+        # `__DATA` is 0x9c000 of virtual space, and its signature is 0x24000 in.
+        self.assertEqual(self.defines()["GFX_IMAGE_DATA_SIZE"], 0x9C000)
+        self.assertLess(self.defines()["GFX_DATA_MTAB_OFF"],
+                        self.defines()["GFX_IMAGE_DATA_SIZE"])
 
 
 class Teardown(unittest.TestCase):
