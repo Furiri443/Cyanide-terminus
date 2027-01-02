@@ -331,6 +331,22 @@ They are listed here so the first on-device run is read correctly.
    never touches an aperture whose first symptom would be a fault in our own
    process rather than a failed read.
 
+   **Resolved 2027-01-02 11:33, in the other direction.** The eight bytes the
+   last page of that window publishes (`0x0102008006d4001`) are not a registry
+   pointer at all; masked at the A13 port's `0xFFFFFFFFE` they name
+   `0x8006d4000`, which is the firmware image's own text base, and the page
+   behind them holds the marker as an instruction literal rather than as a
+   registry header. So on A14 the firmware is in main DRAM, not behind the GPU
+   aperture, and there is nothing to decode at `marker + 0x8` because no info
+   block was ever written there. The tables are derived from the image instead:
+   the root from the stamped slot the firmware's own TTBR1 install reads
+   (`__TEXT._rtk_patchbay + 0xb9`), the eight level-2 tables from
+   `_rtk_page_tables`, both located by section rather than by a scan. The full
+   derivation, the disassembly it rests on and the predictions it has to answer
+   are in `A14-24A446-BYPASS.md`, "there is no info block, and what the image has
+   instead". The 32 MB sweep stays in the code as the fallback for a firmware
+   whose layout does not match, not as the primary path.
+
 
 3. **That the port compiles.** No iOS toolchain on this host, and the Dopamine
    fork's Actions are not running, so the framework target has not been built.

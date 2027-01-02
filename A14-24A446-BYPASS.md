@@ -318,6 +318,131 @@ into the firmware shellcode.
 
 ---
 
+### 2027-01-02 11:33 — there is no info block, and what the image has instead
+
+Build `62eeca5`, same slide, same DRAM, no panic. The registry step ran the whole
+search and dumped the two pages that carry the marker:
+
+```
+marker dump 0x8006d4a80 (17 qwords, 4 per line)
+  ... 7777777777777700  0000000000000000  0000000000000000  0000000000000000
+no G13 firmware registry ... JBErrorDomain Code=-4
+```
+
+The dump is the answer to a question three runs were asking in the wrong terms.
+The seventeen qwords either side of the marker are the values the earlier
+offline comparison already matched against the Mach-O image at offset 0x4a80,
+and the words after the marker are zeros followed by that image's own stack
+frame. There is no record at any offset within 0x40 of the marker, because the
+marker is not a registry header: it is an instruction literal in the firmware's
+MMU code, and `__gxf_data` around it is `__rtk_crt_mmu_gxf_stack`, the stack the
+firmware builds its own tables on.
+
+So the A13 model — a registry page that carries a marker and, behind it, the
+firmware's text/ttbr fields — does not hold on this firmware at all. What does
+hold is the file. `armfw_g13p.im4p` is a Mach-O image that the loader places
+contiguously at `0x8006d4000` (the marker's PA minus `0xA80`, which the 11:33 run
+confirmed byte for byte), and its section table is the map:
+
+| section | VA | size | in the file |
+| --- | --- | --- | --- |
+| `__TEXT.__text` | `0xffffff8000000000` | `0x3f594` | code |
+| `__TEXT.__gxf_code` | `0xffffff8000040000` | `0x1150` | code |
+| `__TEXT.__gxf_shr_code` | `0xffffff8000044000` | `0x560` | code |
+| `__TEXT.__cstring` | `0xffffff800004627c` | `0x1c79` | strings |
+| `__TEXT._rtk_patchbay` | `0xffffff8000047ef5` | `0x231` | **zero — stamped at load** |
+| `__TEXT._rtk_tunables` + `__chain_starts` | `0xffffff8000048126` | `0x200` | data |
+| `__DATA.__gxf_data` | `0xffffff800004c000` | `0x4200` | **zero — the MMU stack** |
+| `__DATA.__data` | `0xffffff8000054000` | `0xc60` | data |
+| `__DATA._rtk_boot_l1` | `0xffffff8000061590` | `0x40` | **zero — the root** |
+| `__DATA._rtk_boot` | `0xffffff8000064000` | `0xc000` | **zero — boot code** |
+| `__DATA._rtk_mtab` + `_rtk_power` | `0xffffff8000070000` | `0x608` | data |
+| `__DATA._rtk_page_tables` | `0xffffff8000074000` | `0x20000` | **zero — the L2 tables** |
+
+Two of those rows are the whole model, and both are reachable without a search.
+`_rtk_boot_l1` is eight entries of the TTBR1 root; `_rtk_page_tables` is eight
+16 KB level-2 tables, one per root entry, which is a 512 GB TTBR1 with a 64 GB
+stride — the same geometry the patch already assumes (`GFX_TT_L1_SHIFT` 36,
+entry 7 = `0xFFFFFFF000000000`). Neither is in the file, because the boot loader
+fills them.
+
+Where the loader gets the root is the one instruction sequence this needed, and
+it is in the first text page. `__TEXT` disassembled at VA `0xffffff8000001c78`:
+
+```
+1c78  adrp  x0, 0xffffff8000047000
+1c7c  add   x0, x0, #0xfa6          ; 0xffffff8000047fa6
+1c80  add   x0, x0, #8              ;   ... the eight stamped bytes at +0xb9
+1c84  bl    0xffffff8000001df0      ; read them, little-endian, eight bytes
+1c88  msr   ttbr1_el1, x0
+...
+1cd8  dsb   sy                      ; 0x50 bytes after the msr
+```
+
+The routine at `0x1df0` is `ldrb`/`bfxil`/`ror` eight times — an unaligned
+little-endian load, not the big-endian read earlier notes assumed; emulating it
+on `01 02 03 04 05 06 07 08` returns `0x0807060504030201`. So the slot at VA
+`0x47fae` *is* the value the firmware installs into TTBR1_EL1, and it reads as
+zero in the file only because the loader stamps it.
+
+That makes the derivation three reads instead of a DRAM sweep:
+
+1. `text_pa + 0xA80` must hold `7777777777777700` — this is the image, not a
+   page that happens to look like it;
+2. `text_pa + 0x47FAE` holds the root frame, masked to bits 47..14 (TTBR1 keeps
+   an ASID above and CnP in bit 0), inside the firmware's own carriage;
+3. the eight entries at that frame are distinct level-2 table descriptors into
+   DRAM, and entry 7's table maps `0xFFFFFFF000000000` — the window the
+   shellcode writes through.
+
+The prediction that the eight tables are exactly `_rtk_page_tables` is recorded
+in the log (`N of 8 there`) and not required, so a firmware whose tables moved
+still produces a usable root. Only steps 1–3 gate the run, and a failure at any
+of them falls back to the A13 sweep unchanged.
+
+Two more things the disassembly changed, both of which would have been hangs:
+
+* **The shellcode page.** The A13 port puts its shellcode at VA `0x2000`; on
+  this image that page is 2987 non-zero bytes of live code, and branching a
+  running firmware into what overwrote it is a hang with no log. There is no
+  fully empty 16 KB page in `__TEXT` either — the trailing page holds the
+  tunables and chain starts. What is empty is a 4 KB block inside that page
+  (`0x49000`, after `__chain_starts`) and the gap between `__gxf_data` and
+  `__data` (`0x51000`..`0x53000`). `gfx_find_spare_page()` tries those and
+  accepts one only after reading it back as zero from live DRAM, because
+  `__gxf_data` and `_rtk_page_tables` are zero in the file and filled on the
+  phone.
+* **The hook site.** A14 has no `bfxil` to hook and no `cmp x1, #0` in the
+  second page; the two sites worth patching are the *call* that produces the
+  root (`0x1c84`, replaced with a branch to shellcode that loads the new root
+  into x0) and the `dsb` after the `msr` (`0x1cd8`, replaced with a branch to
+  the PTE write). The order is not cosmetic: a shellcode that wrote the PTE
+  first would store it through whatever the old root mapped at that VA.
+
+The copier writes eight bytes at the load site — the branch and the word after
+it — so that second word is carried through as the instruction that was there
+(`msr ttbr1_el1, x0`), and the hook is restored by writing `dsb sy` back rather
+than the A13 `cmp`. Both are now fields of `gfx_g13_info_t` precisely because a
+wrong one of them is not a failed patch, it is an instruction that was never in
+the firmware.
+
+Predictions for the next run, all visible in one `gfx` report:
+
+| # | prediction | line |
+| --- | --- | --- |
+| 6 | `structure: text 0x8006d4000 …` appears before any DRAM sweep | `structure:` |
+| 7 | the slot names a frame in `0x8006d0000..0x800b00000`; 8 of 8 entries are in `_rtk_page_tables` (`0x800b48000`..`0x800b68000`); entry 7 → `0x800b58000` | `root[0..7]`, `N of 8 there` |
+| 8 | the shellcode lands at `0x49000` (or `0x51000`) and the patch hook is at `0x1c84` / `0x1cd8` | `spare page`, `TTBR1 install at 0x1c88` |
+| 9 | the GPU installs the PTE inside the 4-second window, after at most four suspend/resume nudges | `waiting for the PTE: …` lines and then `verified PAPT write` |
+
+A contradiction in row 7 that still leaves eight valid distinct tables is
+information, not a fault: it means the tables are not where the section table
+says, and the log will have said where they are. A contradiction that leaves
+fewer than eight means the frame at the slot is not this firmware's root, and
+the run has already fallen back to the search.
+
+---
+
 ## What would make this file valuable
 
 Right now it is a form. It becomes evidence with two device runs: the table

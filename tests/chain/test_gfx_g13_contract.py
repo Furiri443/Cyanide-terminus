@@ -432,11 +432,147 @@ class HintWordFollowUp(unittest.TestCase):
         self.assertLess(body.index("uint64_t up = anchor + step;"), body.index("uint64_t down"))
 
 
+class StructuralDerivation(unittest.TestCase):
+    """A14's tables are derived from the image, not searched for in DRAM.
+
+    The 11:33 run settled the question the earlier runs were circling: the page
+    that carries the marker at 0x8006d4a80 has no info block behind it, because
+    the marker there is an instruction literal and the words around it are the
+    firmware's own MMU stack. So the A13 arithmetic cannot be made to work by
+    trying more offsets - there is nothing to read at any of them.
+
+    What the image does carry is its own root: the TTBR1 install in the first
+    text page loads eight stamped bytes out of `__TEXT._rtk_patchbay` and stores
+    them straight into TTBR1_EL1, and the eight level-2 tables those bytes point
+    at are `_rtk_page_tables`. Both are in the file, so both are in the log, and
+    the model that connects them is a prediction the run can falsify rather than
+    an offset another device's build supplied.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_constants_are_the_ones_the_image_has(self):
+        """Every value here is read off armfw_g13p.im4p, not inherited."""
+        expected = {
+            "GFX_IMAGE_VA": 0xFFFFFF8000000000,
+            "GFX_IMAGE_MARKER_VA": 0xFFFFFF8000000A80,
+            "GFX_IMAGE_DATA_VA": 0xFFFFFF800004C000,
+            "GFX_ROOT_SLOT_VA": 0xFFFFFF8000047FAE,
+            "GFX_PAGE_TABLES_VA": 0xFFFFFF8000074000,
+            "GFX_PAGE_TABLES_SIZE": 0x20000,
+        }
+        for name, value in expected.items():
+            match = re.search(r"#define\s+" + name + r"\s+(0x[0-9A-Fa-f]+)", self.source)
+            self.assertIsNotNone(match, name)
+            self.assertEqual(int(match.group(1), 16), value, name)
+
+    def test_the_derivation_runs_before_the_dram_sweep(self):
+        """Three reads on a page already named beat 256 mappings of a guess."""
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("gfx_derive_from_text("),
+                        body.index("gfx_search_dram_near("))
+
+    def test_the_root_is_read_from_the_slot_the_firmware_reads(self):
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_ROOT_SLOT_VA - GFX_IMAGE_VA", body)
+        self.assertIn("gfx_map_physread64(root_at)", body)
+
+    def test_the_slot_value_is_masked_into_a_frame(self):
+        """TTBR1 carries an ASID in its top bits and CnP in bit 0."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("slot & GFX_TTE_PA_MASK", body)
+        self.assertIn("(root_pa & 0x3fff) != 0", body)
+        self.assertIn("gfx_pa_is_dram(root_pa)", body)
+
+    def test_the_marker_identifies_the_image(self):
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("marker != GFX_REGISTRY_MARKER", body)
+
+    def test_the_root_has_to_be_eight_distinct_tables(self):
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("if (valid != GFX_ROOT_ENTRIES)", body)
+        self.assertIn("duplicate", body)
+        self.assertIn("gfx_pa_is_dram(target)", body)
+
+    def test_the_window_entry_is_read_before_it_is_used(self):
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("entries[7] & GFX_TTE_PA_MASK", body)
+        self.assertIn("(window_entry & 0x3) == 0", body)
+
+    def test_where_the_tables_sit_is_recorded_not_required(self):
+        """A firmware whose tables moved still has a usable root."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("predicted++", body)
+        self.assertNotIn("if (predicted != GFX_ROOT_ENTRIES)", body)
+        self.assertIn("(%u of %d there)", body)
+
+    def test_a_rejected_derivation_still_uses_the_old_search(self):
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("gfx_derive_from_text("),
+                        body.index("gfx_search_dram_near("))
+        self.assertIn("if (gfx_derive_from_text(", body)
+
+    def test_the_shellcode_goes_where_the_image_says_it_is_free(self):
+        body = function_body(self.source, "gfx_find_spare_page")
+        self.assertIsNotNone(body)
+        self.assertIn("kGfxSparePages", body)
+        self.assertIn("gfx_span_is_zero", body)
+
+    def test_the_spare_span_is_checked_in_live_memory(self):
+        """A page that is zero in the file can be filled by the loader."""
+        body = function_body(self.source, "gfx_span_is_zero")
+        self.assertIsNotNone(body)
+        self.assertIn("*(volatile uint64_t *)", body)
+
+    def test_the_a13_shellcode_page_is_not_reused(self):
+        body = function_body(self.source, "gfx_run_patchfinder")
+        self.assertIsNotNone(body)
+        self.assertNotIn("shc_offset = 0x2000", body)
+
+    def test_the_ttbr1_install_takes_the_value_from_the_call(self):
+        """A14 has no bfxil to hook: the call that produces the root is the site."""
+        body = function_body(self.source, "gfx_patchfinder_msr")
+        self.assertIsNotNone(body)
+        self.assertIn("0xD5182020", body)
+        self.assertIn("(call & 0xFC000000) != 0x94000000", body)
+        self.assertIn("0xD5033F9F", body)
+
+    def test_the_call_hook_returns_to_the_msr(self):
+        body = function_body(self.source, "gfx_gen_shellcode")
+        self.assertIsNotNone(body)
+        self.assertIn("info->firmware_method == 3", body)
+        self.assertIn("info->ttbr1_load_offset + 0x4", body)
+
+    def test_the_eight_byte_copier_keeps_the_instruction_after_the_hook(self):
+        """The copier writes two words; the second must be what was there."""
+        body = function_body(self.source, "gfx_gen_shellcode")
+        self.assertIsNotNone(body)
+        self.assertIn("info->ttbr1_keep_word", body)
+        patchfinder = function_body(self.source, "gfx_run_patchfinder")
+        self.assertIn("info->ttbr1_keep_word = next;", patchfinder)
+
+    def test_the_dsb_hook_is_restored_as_a_dsb(self):
+        body = function_body(self.source, "gfx_wait_for_pte")
+        self.assertIsNotNone(body)
+        self.assertIn("gGfx.info.hook_clear_word", body)
+        self.assertNotIn("0xF100003F", body)
+
+
 class PersistenceGate(unittest.TestCase):
     """The PTE the GPU installs is verified, not trusted (§7.4, prediction 3)."""
 
     def setUp(self):
         self.source = read(BYPASS_C)
+
 
     def test_the_pte_is_checked_after_install_and_after_the_first_write(self):
         install = self.source.index("gfx_g13_install(&gInfo)")
