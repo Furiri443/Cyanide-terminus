@@ -493,7 +493,8 @@ class StructuralDerivation(unittest.TestCase):
         body = function_body(self.source, "gfx_derive_from_text")
         self.assertIsNotNone(body)
         self.assertIn("slot - GFX_IMAGE_VA", body)
-        self.assertIn("translated as a firmware address", body)
+        self.assertIn("a firmware address translated through the image", body)
+        self.assertIn("an image offset", body)
 
     def test_the_marker_identifies_the_image(self):
         body = function_body(self.source, "gfx_derive_from_text")
