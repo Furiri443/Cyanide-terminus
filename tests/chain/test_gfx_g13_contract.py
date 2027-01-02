@@ -371,6 +371,14 @@ class HintWordFollowUp(unittest.TestCase):
         self.assertIn("gfx_decode_window", body)
         self.assertNotIn("gfx_map_physread64", body)
 
+    def test_the_anchor_page_is_searched_first(self):
+        """The platform named this page; it should not be the 129th guess."""
+        body = function_body(self.source, "gfx_search_dram_near")
+        self.assertIsNotNone(body)
+        self.assertIn("for (uint64_t step = 0; step <= GFX_HINT_REACH; step += 0x4000)", body)
+        self.assertIn("uint64_t up = anchor + step;", body)
+        self.assertLess(body.index("uint64_t up = anchor + step;"), body.index("uint64_t down"))
+
 
 class PersistenceGate(unittest.TestCase):
     """The PTE the GPU installs is verified, not trusted (§7.4, prediction 3)."""
