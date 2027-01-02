@@ -1,0 +1,87 @@
+# capture_run.ps1 - install a Dopamine IPA, record everything a run says, and
+# pull the log the run left in the app's container.
+#
+# The host's live stream is convenient and unreliable: on the 08:42 run it died
+# 28 seconds before the panic, so the interesting lines existed only in a buffer
+# that no longer existed. This script therefore records two things at once -
+# the live stream, and after it the fsynced file the exploit writes to its own
+# container - and the second one survives a reboot.
+#
+#   .\capture_run.ps1 -Ipa D:\TermiusEX\.work\ipa\7bc3407\Dopamine.ipa -Tag 7bc3407
+#
+# Stopping the capture is Ctrl+C; the durable file is pulled either way.
+
+param(
+    [Parameter(Mandatory = $true)][string]$Ipa,
+    [string]$Tag = (Get-Date -Format "yyyyMMdd-HHmmss"),
+    [string]$Bundle = "com.opa334.Dopamine",
+    [string]$LogDir = "D:\TermiusEX\.work\logs"
+)
+
+$ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+$stream = Join-Path $LogDir "run-$Tag.log"
+$durable = Join-Path $LogDir "sptmb-$Tag.log"
+
+function Invoke-pmd {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
+    & python -m pymobiledevice3 @Args
+}
+
+Write-Host "== device"
+Invoke-pmd usbmux list
+
+Write-Host "== install $Ipa"
+Invoke-pmd apps install $Ipa
+
+Write-Host "== durable log recorded before the new run (if any)"
+try {
+    Invoke-pmd apps pull $Bundle "Documents/sptmb.log" "$durable.prior" | Out-Null
+    Write-Host "   previous run copied to $durable.prior"
+}
+catch {
+    Write-Host "   nothing to pull yet"
+}
+
+Write-Host "== live stream -> $stream"
+Write-Host "   Start Dopamine on the phone now. Ctrl+C ends the capture."
+$streamJob = Start-Job -ScriptBlock {
+    param($Out)
+    $env:PYTHONUTF8 = "1"
+    & python -m pymobiledevice3 syslog live `
+        -e '\[sptm' -e '\[terminus' -e 'Dopamine' -e 'SPTMBypass' `
+        --no-color -o $Out
+} -ArgumentList $stream
+
+try {
+    # Ctrl+C lands here, not in the job, so the durable copy still gets pulled.
+    while ($streamJob.State -eq "Running") {
+        Receive-Job $streamJob -Keep | Write-Host
+        Start-Sleep -Milliseconds 500
+    }
+}
+finally {
+    Write-Host "== pulling the durable log from the app container"
+    Stop-Job $streamJob -ErrorAction SilentlyContinue
+    Remove-Job $streamJob -Force -ErrorAction SilentlyContinue
+
+    $pulled = $false
+    foreach ($remote in @("Documents/sptmb.log", "tmp/sptmb.log", "Library/Caches/sptmb.log")) {
+        try {
+            Invoke-pmd apps pull $Bundle $remote $durable | Out-Null
+            Write-Host "   $remote -> $durable"
+            $pulled = $true
+            break
+        }
+        catch { }
+    }
+    if (-not $pulled) { Write-Host "   no durable log: the exploit never reached its file sink" }
+
+    Write-Host "== newest panic"
+    Get-ChildItem (Join-Path $LogDir "crashes") -Filter *.ips -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1 Name, LastWriteTime
+    Write-Host "   pull it with: python -m pymobiledevice3 crash pull $LogDir\crashes -m panic"
+}

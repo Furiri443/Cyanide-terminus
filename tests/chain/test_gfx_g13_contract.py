@@ -253,9 +253,10 @@ class PublishedSpans(unittest.TestCase):
     def test_the_registry_probe_is_bounded_by_its_span(self):
         body = function_body(self.source, "gfx_try_registry_span")
         self.assertIsNotNone(body)
-        self.assertIn("off + 8 <= span", body)
+        self.assertIn("off + 8 <= begin + span", body)
         self.assertNotIn("off + 8 <= 0x4000", body)
-        self.assertIn("if (span > 0x4000) span = 0x4000;", body)
+        self.assertIn("begin + span > 0x4000", body)
+        self.assertIn("uint32_t begin = (uint32_t)(span_pa - page_pa);", body)
 
 
 class DramWindow(unittest.TestCase):
