@@ -636,10 +636,12 @@ What replaces it, in the order the evidence supports:
 | if that fails | scan the arena for the shape: eight qwords, each a level-2 descriptor into DRAM, 16 KB aligned, distinct, within 8 MB of one another, entry 7's table mapping the window | the root, wherever the loader put it |
 | if that fails | the text-relative offsets of the earlier runs | which model failed |
 
-The scan is bounded to `text_pa - 4 MB .. text_pa + 32 MB` in 64 KB blocks,
-because the ISP image the 18:16 dump found at `__TEXT`'s end is 22 MB long and
-`__DATA` is past it. Every page touched is inside measured DRAM, so a wrong guess
-in there is a page without the bytes being looked for, never a bus error.
+The scan is bounded to `text_pa - 32 MB .. text_pa + 32 MB` in 64 KB blocks.
+Above `__TEXT` is the ISP image the 18:16 dump found at its end, 22 MB long, so
+`__DATA` is past it; below is the same span, because nothing in this workspace
+says which side of `__TEXT` the loader's arena starts on. Every page touched is
+inside measured DRAM, so a wrong guess in there is a page without the bytes being
+looked for, never a bus error.
 
 The shape scan is worth more than its role as a fallback: it names the root
 without the file at all. Eight 16 KB-aligned DRAM addresses, all distinct, all
