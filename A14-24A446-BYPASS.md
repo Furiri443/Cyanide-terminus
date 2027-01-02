@@ -205,6 +205,15 @@ it says which part.
 Rows 2 and 5 are the two that actually test the SPTM model. Rows 1 and 4 test
 the port; row 3 tests the assumption the whole design rests on.
 
+Row 1 is settled as of the 09:49 run and the mechanism is recorded above: the
+eight published bytes are a firmware base (`word & 0xFFFFFFFFE` = `0x8006d4000`,
+bit 0 a flag, a counter above bit 36), and the page they name carries the marker.
+What that run did not settle is the layout *inside* the marker page: at A13's
+offset the info block reads as `data_va = 0x5400008ceb01001f`, which no base
+fits. So the info block is now looked for at every eight-byte offset within
+`0x40` of the marker, and a marker page that decodes at none of them is dumped
+into the log — the offsets become data instead of a guess.
+
 Row 2's first half is already enforced unconditionally by the code path: the
 probe refuses the run when the SoC publishes another board's DART, because the
 patch would then be aimed at a stream the monitor was never described for. What
@@ -239,10 +248,40 @@ And the platform probe, printed before any of that (`gfx_g13_report_environment`
 
 | field | device 1 | device 2 |
 | --- | --- | --- |
-| `dart` class / nodes / compatible | | |
-| `gpu` class / DART ancestor / iommu-mapper | | |
-| `ctrr groups` / `denied apertures` | | |
+| `dart` class / nodes / compatible | `AppleT8020DART` / 17 / not seen | |
+| `gpu` class / DART ancestor / iommu-mapper | not published / no DART ancestor / not seen | |
+| `ctrr groups` / `denied apertures` | 0 / 2 (`0x340000` bytes) | |
 | `ctrr gate` at SPTM+`0x5e0`, and the bytes at `…+0x499`/`…+0x49a` | | |
+
+### 2027-01-02 09:49 — first run that answered prediction 1
+
+Build `e346760`, kernel slide `0x3cd4c000`, base `0xfffffff043d58000`, DRAM
+`0x800000000..0x8e63d4000`. No panic: the span-bounded read did what the panic
+write-up said it would.
+
+```
+hint span 0x206050000+0x8
+span 0x206050000+0x8 maps, 1 plausible pointers, head 0x01020008006d4001 0 0 0
+decode note: no single firmware base fits the info block (0, 0x5400008ceb01001f)
+hint exhausted after 0x8 published bytes, no registry
+```
+
+That word is the answer, and it is not a doorbell. Split at the A13 port's mask:
+
+```
+word          0x01020008006d4001
+word & 0xFFFFFFFFE  0x00000008006d4000     <- 36 bits, DRAM, 0x4000-aligned
+bit 0                1                      <- the flag the A13 mask drops
+word >> 36           0x102000               <- a counter, not an address
+```
+
+`0x8006d4000` is inside measured DRAM, and the page there **does** carry
+`7777777777777700` — the decode found the marker and stopped at the info block,
+because the fields at A13's offset do not describe the window. So the A14 tree's
+eight-byte `gfx-asc` window is a carriage after all: it publishes the firmware
+base with a flag in bit 0 and a counter above bit 36, and the only thing wrong
+was the assumption that the block behind the marker sits where A13 puts it.
+
 
 The last row is the decision 7.8 derives, read back from hardware: the gate should
 be `0` and the trace `7`/`0xd` on both builds, at

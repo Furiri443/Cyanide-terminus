@@ -283,6 +283,52 @@ class DramWindow(unittest.TestCase):
         self.assertIn("gfx_pa_is_dram", body)
 
 
+class InfoBlockLayout(unittest.TestCase):
+    """The marker page is identified; the layout inside it is discovered.
+
+    The A14 run of 09:49 found a DRAM page carrying the marker at
+    0x8006d4000 but no info block at A13's offset, so the arithmetic that
+    follows the marker has to be a search rather than a constant - and a page
+    that decodes at no offset has to leave its bytes in the log.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_a13_offset_is_tried_first(self):
+        table = re.search(r"kGfxInfoDeltas\[\] = \{(.+?)\};", self.source, re.S)
+        self.assertIsNotNone(table)
+        values = [v.strip() for v in table.group(1).replace("\n", " ").split(",")]
+        self.assertEqual(values[0], "0x8")
+
+    def test_every_offset_is_eight_byte_aligned(self):
+        table = re.search(r"kGfxInfoDeltas\[\] = \{(.+?)\};", self.source, re.S)
+        values = [v.strip() for v in table.group(1).replace("\n", " ").split(",") if v.strip()]
+        for value in values:
+            self.assertEqual(int(value, 16) % 8, 0, value)
+
+    def test_the_info_block_stays_inside_the_page(self):
+        body = function_body(self.source, "gfx_decode_info")
+        self.assertIsNotNone(body)
+        self.assertIn("if (at < 0x28 || at + 0x40 > 0x4000) return -1;", body)
+
+    def test_a_page_that_decodes_nowhere_is_dumped(self):
+        body = function_body(self.source, "gfx_decode_window")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_dump_marker(mapping, marker_off, text_pa)", body)
+
+    def test_the_dump_is_bounded_and_stays_in_the_page(self):
+        body = function_body(self.source, "gfx_dump_marker")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_DUMP_PAGES", body)
+        self.assertIn("if (to > 0x4000 - 0x8)", body)
+
+    def test_the_layout_that_worked_is_named(self):
+        body = function_body(self.source, "gfx_decode_window")
+        self.assertIsNotNone(body)
+        self.assertIn("info block is at marker %+#x on this build", body)
+
+
 class HintWordFollowUp(unittest.TestCase):
     """The published word is followed into DRAM, never across device space.
 
