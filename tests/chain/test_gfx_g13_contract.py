@@ -283,6 +283,33 @@ class DramWindow(unittest.TestCase):
         self.assertIn("gfx_pa_is_dram", body)
 
 
+class DeviceTreeProbe(unittest.TestCase):
+    """The A14 report has to tell the tree's answer from the probe's limits."""
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_mapper_is_looked_for_below_the_asc_node(self):
+        body = function_body(self.source, "gfx_probe_device_tree")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_mapper_below(child, 3", body)
+
+    def test_the_descent_is_bounded(self):
+        body = function_body(self.source, "gfx_mapper_below")
+        self.assertIsNotNone(body)
+        self.assertIn("if (depth <= 0) return false;", body)
+
+    def test_the_sandbox_is_named_rather_than_the_device_blamed(self):
+        body = function_body(self.source, "gfx_g13_report_environment")
+        self.assertIsNotNone(body)
+        self.assertIn("not visible to this process (sandbox)", body)
+
+    def test_the_node_that_carries_the_mapper_is_named(self):
+        body = function_body(self.source, "gfx_g13_report_environment")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_mapper_node", body)
+
+
 class InfoBlockLayout(unittest.TestCase):
     """The marker page is identified; the layout inside it is discovered.
 
