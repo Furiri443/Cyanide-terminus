@@ -253,7 +253,12 @@ And the platform probe, printed before any of that (`gfx_g13_report_environment`
 | `ctrr groups` / `denied apertures` | 0 / 2 (`0x340000` bytes) | |
 | `ctrr gate` at SPTM+`0x5e0`, and the bytes at `…+0x499`/`…+0x49a` | | |
 
-### 2027-01-02 09:49 — first run that answered prediction 1
+The last row is the decision 7.8 derives, read back from hardware: the gate should
+be `0` and the trace `7`/`0xd` on both builds, at
+`0xfffffff0270905e0` on 24A446 and `0xfffffff02708c5e0` on 24A5390f — the slide
+comes from `sptmSlide`, so print the resolved address rather than the static one.
+
+### 2027-01-02 09:49 and 10:59 — the same binary answered prediction 1, twice
 
 Build `e346760`, kernel slide `0x3cd4c000`, base `0xfffffff043d58000`, DRAM
 `0x800000000..0x8e63d4000`. No panic: the span-bounded read did what the panic
@@ -282,12 +287,23 @@ eight-byte `gfx-asc` window is a carriage after all: it publishes the firmware
 base with a flag in bit 0 and a counter above bit 36, and the only thing wrong
 was the assumption that the block behind the marker sits where A13 puts it.
 
+The 10:59 run at the same slide reproduced that block **byte for byte**, on a
+freshly reinstalled app (a new data container: `6C1F0FCA…` rather than
+`FCA0BC1E…`). That is not a second measurement, it is the first one again: the
+installed `.app` carried the previous round's binaries. Two things in the log say
+so without ambiguity — the give-up line is
+`no G13 firmware registry in 0x206050000..0x206050000`, which `a24c9a2` replaced,
+and the DRAM follow-up never logged even though `gfx_pa_is_dram(0x8006d4000)` is
+true in every build since `41c60cd`.
 
-The last row is the decision 7.8 derives, read back from hardware: the gate should
-be `0` and the trace `7`/`0xd` on both builds, at
-`0xfffffff0270905e0` on 24A446 and `0xfffffff02708c5e0` on 24A5390f — the slide
-comes from `sptmSlide`, so print the resolved address rather than the static one.
-
+Both runs also show the rest of the chain healthy, which is what makes the
+round-trip worth protecting: KASLR derived from the exact kernelcache
+(`sha256=76e0da78…d7611fd4`), slide `0x3cd4c000`, `FREEZE_POINTER`
+observed==expected, carrier `socket`, and the failure arriving as
+`JBErrorDomain Code=-4 "Failed to bypass PPL"` — the SPTM step, and nothing
+before it. So the exploit now names its build: the first line of every run is
+`build <commit> built <date> <time>`, from `-DCOMMIT_HASH` in the frame that CI
+already passes. A hand-signed install can no longer pass for a new one.
 
 Then, in this order, and stop at the first failure:
 

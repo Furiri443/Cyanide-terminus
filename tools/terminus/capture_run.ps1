@@ -19,7 +19,12 @@ param(
     # The CI artifact is ad-hoc signed, and installd only accepts one of those
     # while the device is already jailbroken - which it is not after the run that
     # panics. When the IPA has been signed and installed by hand, pass this.
-    [switch]$SkipInstall
+    [switch]$SkipInstall,
+    # Short commit of the IPA that was actually installed. The first line of the
+    # durable log names the build it came from, and a hand-signed install that
+    # silently carried an older .app is otherwise invisible: two runs an hour
+    # apart produced byte-identical exploit sections that way.
+    [string]$Expect = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,6 +37,17 @@ $durable = Join-Path $LogDir "sptmb-$Tag.log"
 function Invoke-pmd {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
     & python -m pymobiledevice3 @Args
+}
+
+# The exploit writes "build <commit> built <date> <time>" as the first line of
+# its section. Returns $null when the file predates that line.
+function Get-BuildStamp {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return $null }
+    $match = Select-String -Path $Path -Pattern '^\[[^\]]*\] build ' -Encoding utf8 |
+        Select-Object -First 1
+    if ($null -eq $match) { return $null }
+    return ($match.Line -replace '^\[[^\]]*\] build ', '').Trim()
 }
 
 Write-Host "== device"
@@ -49,6 +65,16 @@ Write-Host "== durable log recorded before the new run (if any)"
 try {
     Invoke-pmd apps pull $Bundle "Documents/sptmb.log" "$durable.prior" | Out-Null
     Write-Host "   previous run copied to $durable.prior"
+    $priorBuild = Get-BuildStamp "$durable.prior"
+    if ($priorBuild) {
+        Write-Host "   previous run was built from: $priorBuild"
+        if ($Expect -and ($priorBuild -notlike "*$Expect*")) {
+            Write-Warning "the app on the phone was NOT built from $Expect - it is still an older install"
+        }
+    }
+    else {
+        Write-Host "   previous run predates the build stamp (an older SPTMBypass)"
+    }
 }
 catch {
     Write-Host "   nothing to pull yet"
@@ -89,6 +115,21 @@ finally {
         catch { }
     }
     if (-not $pulled) { Write-Host "   no durable log: the exploit never reached its file sink" }
+    else {
+        $thisBuild = Get-BuildStamp $durable
+        if ($thisBuild) {
+            Write-Host "== this run was built from: $thisBuild"
+            if ($Expect -and ($thisBuild -notlike "*$Expect*")) {
+                Write-Warning "this run was NOT the $Expect build - the install is stale, results do not apply"
+            }
+            elseif ($Expect) {
+                Write-Host "   confirmed: $Expect"
+            }
+        }
+        else {
+            Write-Warning "no build line in the log: this is an SPTMBypass from before the stamp existed"
+        }
+    }
 
     Write-Host "== newest panic"
     Get-ChildItem (Join-Path $LogDir "crashes") -Filter *.ips -ErrorAction SilentlyContinue |

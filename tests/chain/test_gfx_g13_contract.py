@@ -283,6 +283,31 @@ class DramWindow(unittest.TestCase):
         self.assertIn("gfx_pa_is_dram", body)
 
 
+class BuildIdentity(unittest.TestCase):
+    """A hand-signed install can silently be an older build.
+
+    The 10:59 run was byte-identical to the 09:49 one because the reinstalled
+    app carried the previous app's binaries; nothing in the log said so. The
+    first line of the diagnosis now names the commit and the compile time.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_stamp_names_the_commit(self):
+        self.assertIn('#define GFX_BUILD_ID COMMIT_HASH " built " __DATE__ " " __TIME__',
+                      self.source)
+
+    def test_a_build_without_the_define_still_compiles(self):
+        self.assertIn('#ifndef COMMIT_HASH\n#define COMMIT_HASH "unknown"\n#endif', self.source)
+
+    def test_the_stamp_is_the_first_thing_the_run_says(self):
+        body = function_body(self.source, "gfx_g13_diagnose")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index('gfx_log("build %s\\n"'),
+                        body.index('gfx_log("board %s (%s)\\n"'))
+
+
 class DeviceTreeProbe(unittest.TestCase):
     """The A14 report has to tell the tree's answer from the probe's limits."""
 
