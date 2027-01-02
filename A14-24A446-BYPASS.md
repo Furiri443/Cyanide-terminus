@@ -409,6 +409,11 @@ in the log (`N of 8 there`) and not required, so a firmware whose tables moved
 still produces a usable root. Only steps 1–3 gate the run, and a failure at any
 of them falls back to the A13 sweep unchanged.
 
+> Step 2 as written reads `text_pa + 0x61590`, which is the 11:33 placement.
+> *2027-01-02 22:10* replaces it: `__DATA` is a separate allocation and the
+> address is `data_pa + 0x15590`, with `data_pa` found by the `_rtk_mtab`
+> signature.
+
 Two more things the disassembly changed, both of which would have been hangs:
 
 * **The shellcode page.** The A13 port puts its shellcode at VA `0x2000`; on
@@ -692,6 +697,9 @@ this process creates, and which frames they are is private to SPTM: the radix
 tree its predicate walks (`0xa2bb320`, keyed on `pa >> 14`) has no readable
 counterpart, and `pmap-io-ranges` lists only MMIO apertures.
 
+> Corrected in *2027-01-02 22:10* below: the predicate's answer is not private.
+> It is one byte of `libsptm_frame_table`, which this jailbreak already reads.
+
 What replaces the mapping is the kernel's own map:
 
 | step | mechanism |
@@ -723,6 +731,131 @@ lands in the ISP image. `gfx_image_pa()` translates by segment now — offsets
 below `0x4c000` from `text_pa`, the rest from `data_pa`, and **zero** when
 `__DATA` was not found, which a spare-page candidate treats as "not reachable"
 instead of placing shellcode in somebody else's `__TEXT`.
+
+---
+
+### 2027-01-02 22:10 — the protected set is one byte, and `_rtk_mtab` is the locator
+
+Three things closed at once: what the panic tests, why the 20:04 sweep read
+nothing, and where `__DATA` actually is. Each is a fact about the firmware and
+the kernel in hand rather than a new guess.
+
+**1. `pmap_force_pte_kernel_ro_if_protected_io` asks SPTM, and SPTM answers with
+one byte.** The function was disassembled from `0xa304180` and the branch that
+panics is:
+
+```
+a3041d0  mov   x0, x23
+a3041d4  bl    0xffffff00a9e1dec        ; sptm_get_frame_type(pa, &type)
+a3041d8  cbnz  x0, 0xfffffff00a303cd8   ; no answer -> ordinary path
+a304228  ...   ldrb  w8, [x12, #2]      ; the type byte, record + 2
+a30422c  cmp   w8, #0x1b
+a304230  b.ne  ordinary
+         perms = ((pte >> 6) & 3) << 2 | ((pte >> 53) & 3)
+         perms == 0xb -> ordinary
+         perms == 3   -> rewrite to kernel RO
+         otherwise    -> panic("Unsupported perms %llu for pte %#llx")
+```
+
+`0x1b` is not a radix tree and not a private structure: the record `0xa9e1dec`
+indexes is `libsptm_frame_table`, sixteen bytes per 16 KB frame, and the jailbreak
+publishes that symbol already (`pa_to_sptm_frame()`, `kernel.c:160`, reads the
+same byte to tell a root frame from an ordinary one). So the protected set is
+knowable **before** the first mapping, with three reads and no mapping at all:
+
+```c
+pa_index(pa) = atop(pa - kread64(ksymbol(vm_first_phys)))
+record       = kread64(ksymbol(libsptm_frame_table)) + pa_index(pa) * 0x10
+type         = kread8(record + koffsetof(sptm_frame, type))
+```
+
+`gfx_frame_type()` is that, and `gfx_map_phys()` now asks it about **every page**
+of every mapping it makes (`gfx_page_mappable()`), next to the DENY check. A
+frame of type `0x1b` is never mapped; a frame whose type cannot be read is not
+mapped either. The 20:04 claim that the set is unknowable was wrong in exactly
+one respect: it was believed to be a private radix tree, and the type byte is the
+same answer through a published symbol.
+
+**2. The 21:16 run says the whole arena is outside the kernel map.** Its index
+line was `3 of 8 slots, 5 level-3 tables, 639 leaves, 150 DRAM (0
+device-attributed, 115 blocks): 129 runs`, and the firmware is not in it:
+
+```
+structure: no __DATA signature in 0 blocks around text 0x8006d4000
+           (621 blocks are not in the kernel map)
+structure: unreadable blocks ran 0x800000000..0x8026d0000 (621 of 621)
+```
+
+Every one of the 621 blocks was unreadable, so the kernel map alone can never
+read this firmware — 0x8006d4000 itself is read through the aperture in every
+run, before this change and after it. The read path therefore has to be, in
+order: the kernel map, the aperture **gated on the frame type**, and page by
+page only for a block that straddles a protected frame. `gfx_read_arena_block()`
+is that order, and it is now the single read path of both arena scans.
+
+**3. `_rtk_mtab` occurs once in the restore, and its offset is the segment's.**
+Re-ran `tools/firmware/signature.py` over all 55 images:
+
+```
+signature ccfc02000000308000000000000000000000000000000000b0fc020000002080
+  Firmware\agx\armfw_g13p.im4p  +0x74060
+1 occurrence(s) in 55 images
+```
+
+`+0x74060` is a **payload** offset, so the file offset is `0x19 + 0x74060 =
+0x74079`. `armfw_g13p.im4p`'s `LC_SEGMENT_64` table, read by
+`.work/tmp/mtab_map.py`, is
+
+```
+__TEXT           vm 0xffffff8000000000 vmsize 0x4c000 fileoff 0x4000  size 0x4c000
+__DATA           vm 0xffffff800004c000 vmsize 0x9c000 fileoff 0x50000 size 0x9c000
+__DATA_SHARED_RO vm 0xffffff80000e8000 vmsize 0x8000  fileoff 0xec000 size 0x8000
+```
+
+and `fileoff` is measured from the Mach-O header, which sits at payload `0x60`
+(file `0x79`). So
+
+```
+image_off = vmaddr + (file_off - payload_off - macho_off - seg.fileoff)
+0x74079 - 0x19 - 0x60 - 0x50000 = 0x24000   -> __DATA + 0x24000, VA 0x70000
+```
+
+which is `_rtk_mtab` exactly where the section table puts it. The same rule, run
+on the two anchors that already exist, lands both on page boundaries:
+
+| anchor | file | image off | base | |
+| --- | --- | --- | --- | --- |
+| AGX marker | `0x4af9` | `0xa80` | `0x8006d4000` | page aligned |
+| ISP marker | `0x4803` | `0x7e8` | `0x800720000` | page aligned |
+
+The ISP anchor in the earlier note was written `0x800727e8`; the correct reading
+is `0x8007207e8`, and with it the rule reproduces every offset in this file. That
+matters because the rule is what lets the module place `__DATA` from a signature
+instead of from `text_pa + 0x4c000`, and `0x800720000` is why the latter was
+wrong.
+
+So the derivation becomes: find the 32 signature bytes in the arena →
+`data_pa = hit - 0x24000` → confirm by `data_pa + 0x9000` being the
+`"RTKSTACK"` fill → `_rtk_boot_l1 = data_pa + 0x15590`,
+`_rtk_page_tables = data_pa + 0x28000`. The eight entries are still the gate:
+they must be distinct level-2 descriptors into DRAM, and entry 7's table must map
+`0xFFFFFFF000000000`.
+
+What the next run has to show, in this order:
+
+1. `frame: <pa> type <t>` for `0x8006d4000`, `0x800720000`, `0x800735590`,
+   `0x801ee4000` — the first three must not be `0x1b`, and the last one must be;
+2. `frame types in ...` over the arena — the histogram that explains the block
+   counts that follow;
+3. `structure: __DATA is <pa>, from the _rtk_mtab signature`;
+4. `root[0..7]` all `<level-2 descriptor> -> table <pa>`, and `N of 8 there`
+   with `N == 8`.
+
+If (1) says the panic page is not `0x1b`, this table is not the one the kernel
+tests and the gate has to be rebuilt from the kernel rather than trusted. If (3)
+appears but (4) is all zeros, the loader never filled `_rtk_boot_l1` at that
+segment and the root has to come from the shape scan confined to `data_pa`. Both
+are distinguishable from the log alone, which is the point of printing all four.
 
 ---
 
