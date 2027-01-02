@@ -571,6 +571,21 @@ class StructuralDerivation(unittest.TestCase):
                         body.index("gfx_search_dram_near("))
         self.assertIn("if (gfx_derive_from_text(", body)
 
+    def test_the_failure_to_find_a_root_dumps_the_section_table_s_tables(self):
+        """One question is left when every candidate is rejected: did the loader
+        build `_rtk_page_tables` at all? Eight frames, four words each, DRAM
+        only, and only on the path that found nothing."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_dump_page_tables(text_pa)", body)
+        self.assertLess(body.index("gfx_root_shape("), body.index("gfx_dump_page_tables(text_pa)"))
+
+        dump = function_body(self.source, "gfx_dump_page_tables")
+        self.assertIsNotNone(dump)
+        self.assertIn("gfx_pa_is_dram(frame)", dump)
+        self.assertIn("GFX_PAGE_TABLES_VA - GFX_IMAGE_VA", dump)
+        self.assertIn("GFX_ROOT_ENTRIES", dump)
+
     def test_the_shellcode_goes_where_the_image_says_it_is_free(self):
         body = function_body(self.source, "gfx_find_spare_page")
         self.assertIsNotNone(body)
