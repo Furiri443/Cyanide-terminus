@@ -591,12 +591,14 @@ class StructuralDerivation(unittest.TestCase):
 
     def test_the_window_table_is_copied_rather_than_emptied(self):
         """The firmware keeps running on the new root; its other window entries
-        have to survive the patch."""
+        have to survive the patch, and a table that cannot be read is a refusal
+        rather than an empty page."""
         body = function_body(self.source, "gfx_build_tables")
         self.assertIsNotNone(body)
         self.assertIn("gfx_mem_copy(l2, (void *)window_src, 0x4000)", body)
         self.assertIn("data[0x38]", body)
-        self.assertIn("starts empty", body)
+        self.assertIn("refusing to", body)
+        self.assertIn("gfx_pa_is_dram(window_table_pa)", body)
 
     def test_the_a13_shape_still_keeps_the_branch_it_returns_to(self):
         body = function_body(self.source, "gfx_gen_shellcode")
