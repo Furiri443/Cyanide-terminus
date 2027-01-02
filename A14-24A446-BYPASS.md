@@ -389,11 +389,13 @@ That makes the derivation three reads instead of a DRAM sweep:
 
 1. `text_pa + 0xA80` must hold `7777777777777700` — this is the image, not a
    page that happens to look like it;
-2. `text_pa + 0x47FAE` holds the root frame, masked to bits 47..14 (TTBR1 keeps
-   an ASID above and CnP in bit 0), inside the firmware's own carriage;
-3. the eight entries at that frame are distinct level-2 table descriptors into
-   DRAM, and entry 7's table maps `0xFFFFFFF000000000` — the window the
-   shellcode writes through.
+2. the eight entries at `text_pa + 0x61590` (`__DATA._rtk_boot_l1`, named by the
+   section table) are distinct level-2 table descriptors into DRAM, and entry 7's
+   table maps `0xFFFFFFF000000000` — the window the shellcode writes through;
+3. only then, and only if that fails, the slot at `text_pa + 0x47FAE` is tried in
+   its three encodings, each masked the way TTBR1 masks it. The 16:57 run is why
+   this is a fallback and not the primary: the slot holds `0x8` once boot is
+   over, and `0x8` is the image's first page under every reading.
 
 The prediction that the eight tables are exactly `_rtk_page_tables` is recorded
 in the log (`N of 8 there`) and not required, so a firmware whose tables moved
@@ -431,7 +433,7 @@ Predictions for the next run, all visible in one `gfx` report:
 | # | prediction | line |
 | --- | --- | --- |
 | 6 | `structure: text 0x8006d4000 …` appears before any DRAM sweep | `structure:` |
-| 7 | the slot names a frame; 8 of 8 entries land inside `_rtk_page_tables` (`0x800748000`..`0x800768000`), and entry 7's table is `0x800764000` | `root[0..7]`, `N of 8 there`, `window table` |
+| 7 | the section table's `_rtk_boot_l1` (`text_pa + 0x61590`) is eight distinct tables, 8 of 8 land inside `_rtk_page_tables` (`0x800748000`..`0x800768000`), and entry 7's table is `0x800764000` | `root candidate … (the section table's _rtk_boot_l1)`, `root[0..7]`, `N of 8 there`, `window table` |
 | 8 | the shellcode lands at `0x49000` (or `0x51000`), the hook is at `0x1cd8` and nothing is written at `0x1c84` | `shellcode at`, `TTBR1 install at 0x1c88 … (the load site is not patched…)`, `firmware saved: … ttbr1 0x1c84 (not written)` |
 | 9 | the GPU installs the PTE inside the 4-second window, after at most four suspend/resume nudges | `waiting for the PTE: …` lines and then `verified PAPT write` |
 
@@ -528,6 +530,63 @@ degraded run. Since the patch installs our root, an empty window is no longer
 survivable: the firmware would fault the next time it touched a window address
 we did not write. A run that stops before writing anything leaves a phone that
 still works, and that is the only acceptable way for this step to fail.
+
+### 2027-01-02 16:57 — the slot is spent, so the section table is candidate zero
+
+Build `d483c95` (cut 06:40:01 UTC) got further than any run before it: the whole
+environment probe, the marker, the deny list, the measured DRAM — and then it
+stopped on the root, in two lines that say exactly why:
+
+```
+structure: root candidate 0x8006d4000 (read as TTBR1 reads it)
+structure: root 0x8006d4000 holds 0 of 8 distinct level-2 pointers into DRAM
+  root[0] 0x140000a5
+  root[1] 0 … root[7] 0
+no G13 firmware registry: 0x8 published bytes at 0x206050000 …
+```
+
+The candidate is `text_pa` itself — the image's first page — and its first entry
+is not a descriptor at all: `0x140000a5` is the first instruction of
+`__TEXT.__text` (`b 0x294`, the branch over the image header). The only way that
+page became a candidate is that the slot read as `0x8`, and `text_pa + (0x8 &
+~0x3fff)` is `text_pa`. So the read is telling the truth about the slot: it
+holds eight.
+
+That is the useful result, and it is the last thing the slot could have taught.
+The eight bytes at `0x47fae` are written by the loader before the firmware arms
+its MMU and are spent by the time they are read: whatever a userspace process
+finds there now is not the value that went into `TTBR1_EL1` — it is `0x8`.
+The file's section table is the only statement that names the root and survives
+boot, and its arithmetic closes:
+
+| statement | number | what it says |
+| --- | --- | --- |
+| `__DATA._rtk_boot_l1` | `0x61590`, size `0x40` | eight level-1 entries, and nothing else |
+| `__DATA._rtk_page_tables` | `0x74000`, size `0x20000` | eight level-2 tables of one stride |
+| `0x20000 / 0x4000` | `8` | one table per entry, 64 GB each under the 512 GB TTBR1 |
+| entry 7's table | `0x90000` → `0x800764000` | the window at `0xFFFFFFF000000000`, as an earlier dump saw |
+
+So the derivation now asks the section table first: candidate zero is
+`text_pa + (GFX_BOOT_L1_VA - GFX_IMAGE_VA)`, and the three encodings of the slot
+are kept behind it. Nothing is trusted by the order — `gfx_root_shape()` still
+decides, and eight distinct level-2 descriptors into DRAM is a test the image's
+first page fails 0 of 8, which this run printed. What changed is which page the
+run asks about first, and the log line that names the reading which won:
+`structure: root is … from the section table's _rtk_boot_l1`.
+
+One thing the file cannot settle: neither section is referenced by any immediate
+in the firmware's own 755,166 instructions — searched for `adrp`/`add` pairs and
+for the addresses as literals — so the tables are built by the loader, and
+whether the loader builds them at their section addresses is a runtime fact. The
+shape gate is what makes that fact cheap: eight reads, and a verdict either way.
+
+The panic at 13:19:56, for the record, is not this build. It is `7574aca`, cut
+06:09 UTC, ten minutes before `d483c95`; this run never reached a write, stopping
+at `no G13 firmware registry` and then `Failed to bypass PPL`. The panic remains
+its own finding — kernel data abort, `esr 0x96000006` (translation fault, level
+2, read), `far 0x0`, in a task named `jinsb` — and the fact that `far` is zero
+points at a null read from that task's own hook rather than at a firmware
+descriptor this path would have followed.
 
 ---
 

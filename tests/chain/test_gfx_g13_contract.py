@@ -489,12 +489,47 @@ class StructuralDerivation(unittest.TestCase):
 
     def test_a_slot_stamped_with_a_firmware_address_is_translated(self):
         """`_rtk_boot_l1` sits at image 0x61590, and `msr ttbr1_el1` truncates
-        rather than refusing, so the second reading has to be tried."""
+        rather than refusing, so the slot's encodings are still tried."""
         body = function_body(self.source, "gfx_derive_from_text")
         self.assertIsNotNone(body)
         self.assertIn("slot - GFX_IMAGE_VA", body)
-        self.assertIn("a firmware address translated through the image", body)
-        self.assertIn("an image offset", body)
+        self.assertIn("the slot as one of the image's addresses", body)
+        self.assertIn("the slot as an image offset", body)
+
+    def test_the_section_table_names_the_root_before_the_slot_does(self):
+        """The slot is consumed at boot: the 16:57 run read it and found 0x8,
+        while `__DATA._rtk_boot_l1` is a named 0x40-byte section of eight
+        entries. A candidate built from the section table has to be tried
+        first, and `_rtk_page_tables` is exactly eight 16 KB tables, which is
+        the arithmetic that makes the claim testable."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("GFX_BOOT_L1_VA - GFX_IMAGE_VA"),
+                        body.index("slot & GFX_TTE_PA_MASK"))
+        self.assertIn("the section table's _rtk_boot_l1", body)
+
+    def test_the_boot_l1_is_eight_entries_at_a_named_address(self):
+        for name, value in {"GFX_BOOT_L1_VA": 0xFFFFFF8000061590,
+                            "GFX_BOOT_L1_ENTRIES": 8}.items():
+            match = re.search(r"#define\s+" + name + r"\s+(0x[0-9A-Fa-f]+|\d+)",
+                              self.source)
+            self.assertIsNotNone(match, name)
+            self.assertEqual(int(match.group(1), 0), value, name)
+
+    def test_the_page_tables_section_is_eight_tables_of_one_stride(self):
+        """0x20000 / 0x40 = 0x800, and each level-1 entry covers 64 GB through
+        a 16 KB level-2 table: eight tables of 0x4000 fill the section, so
+        entry *i* of the root is `_rtk_page_tables + i * 0x4000`."""
+        values = {}
+        for name in ("GFX_PAGE_TABLES_VA", "GFX_PAGE_TABLES_SIZE",
+                     "GFX_BOOT_L1_VA", "GFX_ROOT_ENTRIES"):
+            match = re.search(r"#define\s+" + name + r"\s+(0x[0-9A-Fa-f]+|\d+)",
+                              self.source)
+            self.assertIsNotNone(match, name)
+            values[name] = int(match.group(1), 0)
+        self.assertEqual(values["GFX_PAGE_TABLES_SIZE"], 8 * 0x4000)
+        self.assertEqual(values["GFX_ROOT_ENTRIES"], 8)
+        self.assertLess(values["GFX_BOOT_L1_VA"], values["GFX_PAGE_TABLES_VA"])
 
     def test_the_marker_identifies_the_image(self):
         body = function_body(self.source, "gfx_derive_from_text")
