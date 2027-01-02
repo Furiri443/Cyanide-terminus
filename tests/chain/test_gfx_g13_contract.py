@@ -278,9 +278,92 @@ class DramWindow(unittest.TestCase):
         self.assertIn("gGfxDramLimit = 0x800000000ULL", body)
 
     def test_the_firmware_fields_are_only_read_from_dram(self):
-        body = function_body(self.source, "gfx_map_physread64")
+        """Both routes are bounded: the kernel map by its own index, else DRAM."""
+        body = function_body(self.source, "gfx_read_pa64")
         self.assertIsNotNone(body)
+        self.assertLess(body.index("gfx_kread_dram"), body.index("gfx_map_phys"))
+        self.assertIn("if (!gfx_pa_is_dram(pa)) return false;", body)
+
+
+class KernelMapReads(unittest.TestCase):
+    """The arena is read through the kernel's own mappings, never ours.
+
+    The 20:04 run swept the arena with `IOSurface_map_withCacheMode` and touched
+    a frame SPTM has decided is I/O; the kernel's fault path called
+    pmap_force_pte_kernel_ro_if_protected_io on our user PTE, which has AP[1] set
+    because a user mapping must be reachable from EL0, and that function only
+    knows how to rewrite kernel PTEs - so it panicked with "Unsupported perms 7".
+    No cache mode and no accessibility flag can make such a map legal, so the
+    sweep stops making maps. What it reads instead is the kernel's own index of
+    DRAM, built once from TTBR1, and a frame that index does not cover is
+    counted and named rather than mapped.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_index_is_built_before_the_first_search_reads_dram(self):
+        body = function_body(self.source, "gfx_g13_diagnose")
+        self.assertIsNotNone(body)
+        self.assertLess(body.index("gfx_index_kernel_map()"),
+                        body.index("gfx_find_registry("))
+
+    def test_the_arena_sweep_makes_no_mappings_of_its_own(self):
+        for name in ("gfx_find_image_data", "gfx_scan_arena_for_root"):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertNotIn("gfx_map_phys", body, name)
+            self.assertIn("gfx_kread_dram", body, name)
+
+    def test_a_block_outside_the_kernel_map_is_counted_not_mapped(self):
+        body = function_body(self.source, "gfx_find_image_data")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_kread_dram(base, block, 0x10000) != 0x10000", body)
+        self.assertIn("not in the kernel map", body)
+
+    def test_a_short_read_is_a_hole_and_not_an_error(self):
+        body = function_body(self.source, "gfx_kread_dram")
+        self.assertIsNotNone(body)
+        self.assertIn("if (got == 0) return done;", body)
+
+    def test_a_run_covers_only_contiguous_frames_on_both_sides(self):
+        body = function_body(self.source, "gfx_kmap_add")
+        self.assertIsNotNone(body)
+        self.assertIn("last->pa + last->size == pa", body)
+        self.assertIn("last->va + last->size == va", body)
+
+    def test_a_32mb_block_is_one_run_and_not_one_16kb_leaf(self):
+        """A block descriptor covers 0x2000000; recording only its first frame
+        would make most of DRAM look unmapped."""
+        body = function_body(self.source, "gfx_index_kernel_map")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_kmap_add(pa, span_va, 0x2000000", body)
+        self.assertIn("gfx_kmap_add(pa, span_va + (uint64_t)k * 0x4000, 0x4000", body)
+
+    def test_the_index_is_a_walk_of_the_kernels_own_root(self):
+        body = function_body(self.source, "gfx_index_kernel_map")
+        self.assertIsNotNone(body)
+        self.assertIn("koffsetof(pmap, tte)", body)
+        self.assertIn("phystokv(l1 & GFX_TTE_PA_MASK)", body)
         self.assertIn("gfx_pa_is_dram", body)
+
+    def test_the_log_says_what_the_question_is(self):
+        """Leaves, device-attributed leaves and holes are the next run's answer."""
+        body = function_body(self.source, "gfx_index_kernel_map")
+        self.assertIsNotNone(body)
+        self.assertIn("level-3 tables", body)
+        self.assertIn("device-attributed", body)
+        self.assertIn("no DRAM mapping at all", body)
+
+    def test_a_protected_page_can_no_longer_be_reached_by_guessing(self):
+        """Every DRAM read in discovery goes through the two bounded readers."""
+        for name, reader in (("gfx_root_shape", "gfx_read_pa64"),
+                             ("gfx_span_is_zero", "gfx_read_page"),
+                             ("gfx_decode_field", "gfx_read_pa64")):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertNotIn("gfx_map_phys", body, name)
+            self.assertIn(reader, body, name)
 
 
 class BuildIdentity(unittest.TestCase):
@@ -478,7 +561,7 @@ class StructuralDerivation(unittest.TestCase):
         body = function_body(self.source, "gfx_derive_from_text")
         self.assertIsNotNone(body)
         self.assertIn("GFX_ROOT_SLOT_VA - GFX_IMAGE_VA", body)
-        self.assertIn("gfx_map_physread64(root_at)", body)
+        self.assertIn("gfx_read_pa64(root_at, &slot)", body)
 
     def test_the_slot_is_read_the_way_ttbr1_reads_it(self):
         """TTBR1 masks the ASID above bit 47 and the bits below the base."""
@@ -650,8 +733,9 @@ class StructuralDerivation(unittest.TestCase):
 
     def test_the_arena_scans_stay_inside_measured_dram(self):
         """Every page either scan touches is DRAM, so a wrong guess costs a
-        mapping and not a bus error - the same rule the rest of the search
-        follows."""
+        read that returns nothing and not a bus error - the same rule the rest
+        of the search follows. Since the 20:04 panic the read is also the
+        kernel's own: a block it does not map is counted, not mapped."""
         bounds = function_body(self.source, "gfx_arena_bounds")
         self.assertIsNotNone(bounds)
         self.assertIn("0x800000000ULL", bounds)
@@ -660,7 +744,7 @@ class StructuralDerivation(unittest.TestCase):
         for name in ("gfx_find_image_data", "gfx_scan_arena_for_root"):
             body = function_body(self.source, name)
             self.assertIsNotNone(body, name)
-            self.assertIn("gfx_map_phys(base, 0x10000)", body)
+            self.assertIn("gfx_kread_dram(base, block, 0x10000)", body)
             if name == "gfx_scan_arena_for_root":
                 self.assertIn("gfx_pa_is_dram(page)", body)
             else:
@@ -744,10 +828,12 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("gfx_span_is_zero", body)
 
     def test_the_spare_span_is_checked_in_live_memory(self):
-        """A page that is zero in the file can be filled by the loader."""
+        """A page that is zero in the file can be filled by the loader, so the
+        check reads the page as it is now, not as the file has it."""
         body = function_body(self.source, "gfx_span_is_zero")
         self.assertIsNotNone(body)
-        self.assertIn("*(volatile uint64_t *)", body)
+        self.assertIn("gfx_read_page(page, pagebuf)", body)
+        self.assertIn("!= 0) return false;", body)
 
     def test_the_a13_shellcode_page_is_not_reused(self):
         body = function_body(self.source, "gfx_run_patchfinder")

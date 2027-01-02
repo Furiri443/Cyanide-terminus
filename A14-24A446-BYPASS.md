@@ -641,7 +641,10 @@ Above `__TEXT` is the ISP image the 18:16 dump found at its end, 22 MB long, so
 `__DATA` is past it; below is the same span, because nothing in this workspace
 says which side of `__TEXT` the loader's arena starts on. Every page touched is
 inside measured DRAM, so a wrong guess in there is a page without the bytes being
-looked for, never a bus error.
+looked for and never a bus error — but it is not free, and the 20:04 run below is
+what that costs: a *mapping* of a DRAM page SPTM protects panics the kernel on
+the first read. The scans read through the kernel's own mapping of DRAM for that
+reason.
 
 The shape scan is worth more than its role as a fallback: it names the root
 without the file at all. Eight 16 KB-aligned DRAM addresses, all distinct, all
@@ -666,6 +669,52 @@ page the GPU firmware never touches. Two things prevent it:
 
 The log line distinguishes them: `entry i at T + i*0x4000` against `tables only
 near each other`.
+
+### 2027-01-02 20:04 — the sweep itself was the panic, and a mapping cannot fix it
+
+The first run that swept the arena with the section-table model took the phone
+down, and it is the useful kind of failure: the panic names the exact PTE.
+`PANIC-24A446-200448.md` has the whole chain; the part that changes this file is
+`pmap_force_pte_kernel_ro_if_protected_io` refusing our mapping with
+
+```
+Unsupported perms 7 for pte 0x460000801ee4c5f @pmap.c:1850
+```
+
+`0x801ee4000` is inside measured DRAM, the reader that touched it was
+`_gfx_find_image_data` at `SPTMBypass+0xa564`, and the PTE decodes as AP[1]=1
+(EL0-accessible), AP[2]=0, AttrIndx 7, tag `0b11`. The function that panicked
+accepts two shapes of PTE — `3` and `0xb`, both with AP[1] clear — because its
+only transformation sets AP[2] on a *kernel* mapping. A user mapping must have
+AP[1] set, so no cache mode, no permission flag and no retry can produce a PTE
+it accepts. Frames SPTM protects are therefore unreadable through any mapping
+this process creates, and which frames they are is private to SPTM: the radix
+tree its predicate walks (`0xa2bb320`, keyed on `pa >> 14`) has no readable
+counterpart, and `pmap-io-ranges` lists only MMIO apertures.
+
+What replaces the mapping is the kernel's own map:
+
+| step | mechanism |
+| --- | --- |
+| index DRAM once | `gfx_index_kernel_map()`: `vm_map → pmap → tte`, 8 L1 slots, 2048-entry 16 KB tables, 32 MB blocks or level-3 leaves; every DRAM leaf becomes a run (`pa`, `va`, length, AttrIndx) |
+| read the arena | `gfx_kread_dram()`: copies out of the run's kernel VA with `kreadbuf()`; a 64 KB block inside a run is one read and no mapping |
+| a block with no run | skipped and **counted**, first and last hole printed — "nothing there" and "nothing readable" are different answers |
+| everything else that discovers firmware | the same reader: `gfx_root_shape`, `gfx_span_is_zero`, `gfx_decode_field`, `gfx_find_image_data` |
+| the aperture fallback | only for pages the index does not cover, which on this device is `__TEXT` — the page every earlier run read successfully |
+
+Two consequences worth stating:
+
+* the index is also the first honest measurement of what the kernel maps in the
+  arena. Its log line (`N of 8 slots, T level-3 tables, L leaves, D DRAM, V
+  device-attributed, R runs`) is the answer to "is there a kernel alias for the
+  firmware at all", which every earlier run assumed;
+* the sweep no longer leaves up to 2048 live 64 KB user mappings behind it, one
+  per block, each a `pmap` object the search does not own.
+
+If the next run's `arena scan` line reports blocks outside the kernel map and
+the `__DATA` signature was not among the readable ones, then the arena the image
+lives in is not in the kernel's phys map and the derivation needs the firmware
+VA from somewhere else — that is a finding about this build, not another guess.
 
 ---
 
