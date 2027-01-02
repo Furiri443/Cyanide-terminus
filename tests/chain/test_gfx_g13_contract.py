@@ -480,13 +480,20 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("GFX_ROOT_SLOT_VA - GFX_IMAGE_VA", body)
         self.assertIn("gfx_map_physread64(root_at)", body)
 
-    def test_the_slot_value_is_masked_into_a_frame(self):
-        """TTBR1 carries an ASID in its top bits and CnP in bit 0."""
+    def test_the_slot_is_read_the_way_ttbr1_reads_it(self):
+        """TTBR1 masks the ASID above bit 47 and the bits below the base."""
         body = function_body(self.source, "gfx_derive_from_text")
         self.assertIsNotNone(body)
-        self.assertIn("slot & GFX_TTE_PA_MASK", body)
-        self.assertIn("(root_pa & 0x3fff) != 0", body)
-        self.assertIn("gfx_pa_is_dram(root_pa)", body)
+        self.assertIn("slot & GFX_TTE_PA_MASK & ~0x3fffULL", body)
+        self.assertIn("gfx_pa_is_dram(candidate)", body)
+
+    def test_a_slot_stamped_with_a_firmware_address_is_translated(self):
+        """`_rtk_boot_l1` sits at image 0x61590, and `msr ttbr1_el1` truncates
+        rather than refusing, so the second reading has to be tried."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("slot - GFX_IMAGE_VA", body)
+        self.assertIn("translated as a firmware address", body)
 
     def test_the_marker_identifies_the_image(self):
         body = function_body(self.source, "gfx_derive_from_text")
@@ -494,25 +501,32 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("marker != GFX_REGISTRY_MARKER", body)
 
     def test_the_root_has_to_be_eight_distinct_tables(self):
-        body = function_body(self.source, "gfx_derive_from_text")
+        body = function_body(self.source, "gfx_root_shape")
         self.assertIsNotNone(body)
         self.assertIn("if (valid != GFX_ROOT_ENTRIES)", body)
         self.assertIn("duplicate", body)
         self.assertIn("gfx_pa_is_dram(target)", body)
 
     def test_the_window_entry_is_read_before_it_is_used(self):
-        body = function_body(self.source, "gfx_derive_from_text")
+        body = function_body(self.source, "gfx_root_shape")
         self.assertIsNotNone(body)
         self.assertIn("entries[7] & GFX_TTE_PA_MASK", body)
-        self.assertIn("(window_entry & 0x3) == 0", body)
+        self.assertIn("(*window_entry & 0x3) == 0", body)
+
+    def test_a_rejected_shape_costs_a_fallback_not_a_reboot(self):
+        """The gate returns a verdict; it does not stop the run by itself."""
+        body = function_body(self.source, "gfx_derive_from_text")
+        self.assertIsNotNone(body)
+        self.assertIn("if (gfx_root_shape(", body)
+        self.assertIn("root_pa == 0", body)
 
     def test_where_the_tables_sit_is_recorded_not_required(self):
         """A firmware whose tables moved still has a usable root."""
-        body = function_body(self.source, "gfx_derive_from_text")
+        body = function_body(self.source, "gfx_root_shape")
         self.assertIsNotNone(body)
-        self.assertIn("predicted++", body)
+        self.assertIn("(*predicted)++", body)
         self.assertNotIn("if (predicted != GFX_ROOT_ENTRIES)", body)
-        self.assertIn("(%u of %d there)", body)
+        self.assertIn("(%u of %d there)", function_body(self.source, "gfx_derive_from_text"))
 
     def test_a_rejected_derivation_still_uses_the_old_search(self):
         body = function_body(self.source, "gfx_find_registry")
