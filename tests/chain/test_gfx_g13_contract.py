@@ -283,6 +283,49 @@ class DramWindow(unittest.TestCase):
         self.assertIn("gfx_pa_is_dram", body)
 
 
+class HintWordFollowUp(unittest.TestCase):
+    """The published word is followed into DRAM, never across device space.
+
+    The A14 hint publishes eight bytes where the A13 port keeps a registry page.
+    Whatever those eight bytes are - a firmware base, a page, or a doorbell that
+    reads as a constant - the only safe way to act on them is to treat them as a
+    place to start looking inside measured DRAM, where a wrong guess costs a
+    mapping instead of a reboot.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_follow_up_only_accepts_dram_anchors(self):
+        body = function_body(self.source, "gfx_search_dram_near")
+        self.assertIsNotNone(body)
+        self.assertIn("if (!gfx_pa_is_dram(anchor)) return -1;", body)
+
+    def test_the_search_is_bounded_by_measured_dram_on_both_ends(self):
+        body = function_body(self.source, "gfx_search_dram_near")
+        self.assertIsNotNone(body)
+        self.assertIn("if (first < 0x800000000ULL) first = 0x800000000ULL;", body)
+        self.assertIn("if (last > gGfxDramLimit) last = gGfxDramLimit;", body)
+
+    def test_a_non_dram_hint_word_is_not_followed(self):
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertIn("if (!gfx_pa_is_dram(readings[i])) continue;", body)
+        self.assertIn("nothing to follow", body)
+
+    def test_both_readings_of_the_eight_bytes_are_tried(self):
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertIn("readings[0] = gGfx.hint_word & 0xFFFFFFFFEULL;", body)
+        self.assertIn("readings[1] = gGfx.hint_word;", body)
+
+    def test_the_marker_decides_which_page_is_the_registry(self):
+        body = function_body(self.source, "gfx_search_dram_near")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_decode_window", body)
+        self.assertNotIn("gfx_map_physread64", body)
+
+
 class PersistenceGate(unittest.TestCase):
     """The PTE the GPU installs is verified, not trusted (§7.4, prediction 3)."""
 
