@@ -15,7 +15,11 @@ param(
     [Parameter(Mandatory = $true)][string]$Ipa,
     [string]$Tag = (Get-Date -Format "yyyyMMdd-HHmmss"),
     [string]$Bundle = "com.opa334.Dopamine",
-    [string]$LogDir = "D:\TermiusEX\.work\logs"
+    [string]$LogDir = "D:\TermiusEX\.work\logs",
+    # The CI artifact is ad-hoc signed, and installd only accepts one of those
+    # while the device is already jailbroken - which it is not after the run that
+    # panics. When the IPA has been signed and installed by hand, pass this.
+    [switch]$SkipInstall
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,8 +37,13 @@ function Invoke-pmd {
 Write-Host "== device"
 Invoke-pmd usbmux list
 
-Write-Host "== install $Ipa"
-Invoke-pmd apps install $Ipa
+if (-not $SkipInstall) {
+    Write-Host "== install $Ipa"
+    Invoke-pmd apps install $Ipa
+}
+else {
+    Write-Host "== install skipped (the signed build is already on the phone)"
+}
 
 Write-Host "== durable log recorded before the new run (if any)"
 try {
@@ -50,7 +59,9 @@ Write-Host "   Start Dopamine on the phone now. Ctrl+C ends the capture."
 $streamJob = Start-Job -ScriptBlock {
     param($Out)
     $env:PYTHONUTF8 = "1"
-    & python -m pymobiledevice3 syslog live `
+    # --reconnect is a *global* option: after a panic the device disappears for a
+    # minute, and without it the capture ends at the moment worth keeping.
+    & python -m pymobiledevice3 --reconnect syslog live `
         -e '\[sptm' -e '\[terminus' -e 'Dopamine' -e 'SPTMBypass' `
         --no-color -o $Out
 } -ArgumentList $stream
