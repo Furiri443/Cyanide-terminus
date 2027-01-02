@@ -574,6 +574,15 @@ class StructuralDerivation(unittest.TestCase):
         patchfinder = function_body(self.source, "gfx_run_patchfinder")
         self.assertIn("info->ttbr1_keep_word = next;", patchfinder)
 
+    def test_the_root_does_not_need_a_kernel_mapping(self):
+        """The firmware lives in DRAM the kernel never mapped, so the entries
+        come from the aperture and `gfx_phystokv` is allowed to fail."""
+        body = function_body(self.source, "gfx_build_tables")
+        self.assertIsNotNone(body)
+        self.assertIn("info->root_entries[i]", body)
+        self.assertIn("using the eight entries read from the image", body)
+        self.assertIn("if (info->ttbr_kva == 0 || kreadbuf(", body)
+
     def test_the_dsb_hook_is_restored_as_a_dsb(self):
         body = function_body(self.source, "gfx_wait_for_pte")
         self.assertIsNotNone(body)
