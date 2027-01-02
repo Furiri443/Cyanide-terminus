@@ -520,6 +520,15 @@ entry in that window has to keep working. A zeroed table would turn any of them
 into a fault on the next display transition - a hang with no log line, which is
 the failure mode this section exists to avoid.
 
+The copy is also the one read in this path that a wrong pointer turns into a bus
+error, so it goes through `gfx_pa_is_dram()` like every other read, and a table
+that cannot be read is a refusal (`cannot read the firmware's window table …;
+refusing to install a root that maps nothing else in the window`) rather than a
+degraded run. Since the patch installs our root, an empty window is no longer
+survivable: the firmware would fault the next time it touched a window address
+we did not write. A run that stops before writing anything leaves a phone that
+still works, and that is the only acceptable way for this step to fail.
+
 ---
 
 ## What would make this file valuable
