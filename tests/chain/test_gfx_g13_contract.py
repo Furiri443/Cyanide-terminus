@@ -676,6 +676,7 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("GFX_ROOT_ENTRIES", body)
         self.assertIn("(entry & 0x3) != 0x3", body)
         self.assertIn("GFX_TABLE_LOCALITY", body)
+        self.assertIn("high - low > GFX_TABLE_LOCALITY", body)
         self.assertIn("gfx_pa_is_dram(target)", body)
         self.assertIn("gfx_root_shape(page, tables_pa, entries, window_table,", body)
         # The gate is asked silently: dozens of pages are proposed per run.
