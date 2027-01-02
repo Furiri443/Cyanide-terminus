@@ -59,21 +59,36 @@ for the bypass:
 | `0x620000000` | `0x20000000` | `0x640000000` | `PCIe` |
 | `0x640000000` | `0x40000000` | `0x680000000` | `PCIe` |
 
-The G13 firmware registry page is the page the A13 module uses,
-`0x206050000` — exactly the first GPU aperture's end, which is why the same
-address is the right first guess on A14. The 32 MB scan window
-(`0x205000000 … 0x207000000`) covers both GPU windows, so a registry that moved
-inside either one is still found. Which page holds the registry is decided by
-the GPU firmware at boot, so it stays a runtime lookup.
+The G13 firmware registry page on A13 is `0x206050000`. On A14 that address is
+**not** a page: it is the second window of the `gfx-asc` node, eight bytes wide.
 
-That guess does not need a per-machine check: `pmap-io-ranges` decodes to the same
-80 records on all four A14 trees — `d53gap` and `d53pap` on both 24A446 and
-24A5390f — byte for byte, down to the flags. The unclaimed `0x206050000 … 0x206110000`
-window is therefore free on iPhone13,3 as well as iPhone13,2, and on the beta as
-well as the release. The DART and bus-master nodes are the same set on both
-machines, at offsets four bytes higher in `d53pap` — which is the only difference
-this file needed to notice, and it is why nothing here indexes the payload by
-absolute offset.
+| node | property | value |
+| --- | --- | --- |
+| `gfx-asc` (`device_type` `gfx-asc`, `role` `GFX`, compatible `iop,ascwrap-v4`) | `reg[0]` | `0x206400000` + `0x6c000` |
+| `gfx-asc` | `reg[1]` | `0x206050000` + `0x8` |
+| `iop-gfx-nub` (child) | compatible | `iommu-mapper,gfx` |
+
+Read that against the `DENY` records above: the block
+`0x206000000 … 0x206400000` is denied except for an `0xC0000` hole at
+`0x206050000 … 0x206110000`, and the only eight published bytes inside the
+denied half sit exactly on the A13 registry address. So the platform describes
+the block as "not memory, except these two ASC windows", and the earlier A14
+run — which mapped the 16 KB page at `0x206050000` and read qwords across it —
+faulted on the first qword past the window. See `PANIC-24A446-084254.md`.
+
+A14 therefore reads exactly those eight bytes and nothing else, and searches no
+carveout window: `window_size` is zero, so no unbacked device address can be
+mapped. The 32 MB window (`0x205000000 … 0x207000000`) is searched on A13 only,
+where the port was proven and the address has a source behind it.
+
+That the aperture table is the same on every A14 tree is still worth knowing:
+`pmap-io-ranges` decodes to the same 80 records on all four A14 trees — `d53gap`
+and `d53pap` on both 24A446 and 24A5390f — byte for byte, down to the flags. The
+`0x206050000` window is therefore eight bytes wide on iPhone13,3 as well as
+iPhone13,2, and on the beta as well as the release. The DART and bus-master
+nodes are the same set on both machines, at offsets four bytes higher in
+`d53pap` — which is the only difference this file needed to notice, and it is
+why nothing here indexes the payload by absolute offset.
 
 The SPTM delta between the two builds is what `SPTM-BYPASS-ANALYSIS.md` C1/C2
 hang on; the GPU-firmware path in this chain does not depend on it, because it
@@ -181,7 +196,7 @@ it says which part.
 
 | # | prediction | how it is observed | in the code | if it contradicts |
 | --- | --- | --- | --- | --- |
-| 1 | `gfx_g13_report()` finds the registry marker inside `0x205000000…0x207000000` on both devices, at *different* physical addresses (firmware is slid per boot) | `registry` / `marker` / `source` / `mapped` rows, two boots | `gfx_find_registry()` — the board hint span first, then the carveout window, skipping the `DENY` apertures | the A13 page `0x206050000` is not the A14 convention; widen the window before touching anything else |
+| 1 | the eight bytes published at `0x206050000` name the firmware's text window, i.e. they hold a DRAM pointer that decodes against the `7777777777777700` marker | the `hint span …`, `span … maps, N plausible pointers, head …` and `decode note:` lines of the next run | `gfx_find_registry()` reads exactly `hint_size` and no more; `gfx_decode_window()` validates every candidate against measured DRAM | if the qword is not a pointer (a `head` of zeros or `0xffff…`), this window is a doorbell and not a carriage: the registry has to be found through the kernel's own GPU state instead, and the A14 row gets no hint at all |
 | 2 | an EL1 store to a page-table frame is refused *only* because that frame was never put in a lock group — i.e. the map call plus the monitor-owned IOMMU are the entire barrier on A14 | step 1 (`verified PAPT write`) plus one deliberate EL1 write to the same PA, and the `ctrr groups` row of the environment probe | `sptm_bypass_verify_papt()`; `gfx_g13_report_environment()` prints the group count it derives | if the EL1 store also succeeds, no barrier was crossed and the bypass is a plain kernel write; if it faults while the group count reads 0, something configures groups that this analysis has not found, and the monitor must be re-read from `ctrr_map_lock_group` outward |
 | 3 | an installed PTE stays installed | `state … pte live` after the first write, then again after a fault storm | `gfx_g13_pte_live()` gates `sptm_bypass_init()` twice and is re-checked by every `gfx_g13_write()` | if it reverts, §7 is wrong about revalidation and the monitor must be re-read before any further work |
 | 4 | `libjailbreak_physrw_pte_init` returns 0 on 24A5390f and on 24A446 with the same code path | step 2, both builds | unchanged chain step | a build-dependent failure means the difference is in the kernel side, not the monitor: check `A14-24A5390F-VALIDATION.md` offsets first |

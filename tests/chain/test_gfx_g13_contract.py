@@ -12,8 +12,10 @@ because each of them fails silently in a way no compiler would report:
 * an aperture the kernel refuses to map must never be mapped, and the one place
   that decides is `gfx_page_denied()`;
 * the per-SoC table has to keep its own hint, window and deny spans consistent
-  (the A14 hint is exactly the gap between the two denied apertures - if that
-  arithmetic ever stops holding, the discovery starts probing a DENY window);
+  (the A14 hint is the `gfx-asc` aperture the device tree publishes, not the gap
+  between the two denied spans - that gap is eight bytes wide in the platform's
+  own table, and reading a page of it is what faulted the last run; the numbers
+  here are what has to keep the two ends of that mistake from coming back);
 * the primitive must not be published until the forged PTE has been read back
   after the first physical write, which is the only runtime evidence for the
   model in `SPTM-BYPASS-ANALYSIS.md` §7;
@@ -115,24 +117,66 @@ class BoardTable(unittest.TestCase):
         for stale in ("GFX_REGISTRY_KNOWN_PA", "GFX_SCAN_BASE", "GFX_SCAN_SIZE"):
             self.assertNotIn(stale, self.source)
 
-    def test_a14_hint_is_the_gap_between_the_denied_apertures(self):
+    def test_a14_hint_is_the_eight_byte_window_the_tree_publishes(self):
+        # The A14 device tree's `gfx-asc` node carries
+        #     reg = {0x06400000, 0x6c000}, {0x06050000, 0x8}
+        # and every address in this block is a device aperture, not memory. The
+        # second window sits at 0x206050000 - the address A13 calls its registry
+        # page - and it is eight bytes wide. Reading the 16 KB page around it is
+        # what raised the SError in the 08:42 run.
         row = self.row_for("T8101/A14")
         spans = sorted(self.spans[row["deny"]])
         self.assertEqual(spans, [(0x206000000, 0x50000), (0x206110000, 0x2F0000)])
 
         hint = number(row["hint"])
+        self.assertEqual(hint, 0x206050000)
+        self.assertEqual(number(row["hint_size"]), 0x8)
+
+        # The published window has to sit outside every denied span, or the
+        # aperture filter would refuse the one address worth reading.
         hint_end = hint + number(row["hint_size"])
-        self.assertEqual(hint, spans[0][0] + spans[0][1])
-        self.assertEqual(hint_end, spans[1][0])
+        for base, size in spans:
+            self.assertTrue(base + size <= hint or base >= hint_end,
+                            f"A14: deny span {base:#x} covers the published window")
+
+    def test_a14_does_not_search_the_carveout_window(self):
+        # The 32 MB family window is device space on this SoC and no part of it
+        # has a source behind it. A board with nothing published declares its
+        # window as its hint, so nothing else can be mapped.
+        row = self.row_for("T8101/A14")
+        self.assertEqual(number(row["window_size"]), 0)
+        self.assertEqual(number(row["window"]), number(row["hint"]))
+
+    def test_a14_does_not_carry_the_a13_registry_address(self):
+        # The previous A14 row reused A13's *page size* as well as its address
+        # and scanned forward; the two SoCs may agree again some day, but only
+        # on evidence, so make the difference explicit.
+        a14 = self.row_for("T8101/A14")
+        a13 = self.row_for("T8030/A13")
+        self.assertEqual(number(a14["hint"]), number(a13["hint"]))
+        self.assertNotEqual(number(a14["hint_size"]), number(a13["hint_size"]))
 
     def test_no_deny_span_overlaps_its_hint_or_falls_outside_the_window(self):
         for row in self.rows:
             window = number(row["window"])
-            window_end = window + number(row["window_size"])
+            window_size = number(row["window_size"])
+            window_end = window + window_size
             hint = number(row["hint"])
             hint_end = hint + number(row["hint_size"])
             self.assertGreater(hint, 0, row["soc"])
             self.assertGreater(hint_end, hint, row["soc"])
+
+            if window_size == 0:
+                # A board with no carveout to search declares the hint *as* its
+                # window: nothing outside the published aperture may be mapped.
+                # The deny spans then name neighbours rather than holes, so they
+                # are only required not to overlap it.
+                self.assertEqual(window, hint, row["soc"])
+                for base, size in self.spans.get(row["deny"], []):
+                    self.assertTrue(base + size <= hint or base >= hint_end,
+                                    f"{row['soc']}: deny span {base:#x} overlaps the hint")
+                continue
+
             self.assertTrue(window <= hint and hint_end <= window_end, row["soc"])
 
             for base, size in self.spans.get(row["deny"], []):
@@ -177,7 +221,7 @@ class DenyFiltering(unittest.TestCase):
     def test_the_registry_scan_goes_through_the_mapping_helper(self):
         body = function_body(self.source, "gfx_find_registry")
         self.assertIsNotNone(body)
-        self.assertIn("gfx_try_registry_page", body)
+        self.assertIn("gfx_try_registry_span", body)
         self.assertNotIn("IOSurface_map", body)
 
     def test_denied_is_never_checked_in_two_places(self):
@@ -186,6 +230,56 @@ class DenyFiltering(unittest.TestCase):
         self.assertIsNotNone(body)
         self.assertIn("board->deny[i].base", body)
         self.assertEqual(self.source.count("board->deny[i].base"), 1)
+
+
+class PublishedSpans(unittest.TestCase):
+    """A read past the extent the platform publishes is a bus error, not a miss.
+
+    The 08:42 run mapped the 16 KB page that contains an eight-byte ASC window
+    and read qwords across the whole page; the panic's level-2 cache error
+    register names the first qword past the window. These tests keep the span
+    the tree publishes from turning back into a page.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_hint_is_read_only_as_far_as_it_is_published(self):
+        body = function_body(self.source, "gfx_find_registry")
+        self.assertIsNotNone(body)
+        self.assertIn("hint_size", body)
+        self.assertNotIn("pa += 0x4000", body)
+
+    def test_the_registry_probe_is_bounded_by_its_span(self):
+        body = function_body(self.source, "gfx_try_registry_span")
+        self.assertIsNotNone(body)
+        self.assertIn("off + 8 <= span", body)
+        self.assertNotIn("off + 8 <= 0x4000", body)
+        self.assertIn("if (span > 0x4000) span = 0x4000;", body)
+
+
+class DramWindow(unittest.TestCase):
+    """A pointer candidate is only probed if the device has memory there."""
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_no_candidate_is_accepted_past_measured_dram(self):
+        body = function_body(self.source, "gfx_plausible_pa")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_pa_is_dram", body)
+        self.assertNotIn("0x4000000000", body)
+
+    def test_the_limit_comes_from_the_device(self):
+        body = function_body(self.source, "gfx_g13_probe_environment")
+        self.assertIsNotNone(body)
+        self.assertIn("hw.memsize", body)
+        self.assertIn("gGfxDramLimit = 0x800000000ULL", body)
+
+    def test_the_firmware_fields_are_only_read_from_dram(self):
+        body = function_body(self.source, "gfx_map_physread64")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_pa_is_dram", body)
 
 
 class PersistenceGate(unittest.TestCase):
