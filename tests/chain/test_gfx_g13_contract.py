@@ -366,6 +366,49 @@ class KernelMapReads(unittest.TestCase):
             self.assertIn(reader, body, name)
 
 
+class SegmentTranslation(unittest.TestCase):
+    """An offset past `__TEXT` belongs to another allocation, not to text_pa.
+
+    The 18:16 run read an ISP firmware at `text_pa + 0x4c000`, so every offset
+    the patch uses is translated by segment now - and an offset in a segment
+    that was not found has no address, rather than the address of whatever else
+    the loader put there.
+    """
+
+    def setUp(self):
+        self.source = read(GFX_C)
+
+    def test_the_translation_names_the_boundary(self):
+        body = function_body(self.source, "gfx_image_pa")
+        self.assertIsNotNone(body)
+        self.assertIn("GFX_IMAGE_DATA_VA - GFX_IMAGE_VA", body)
+        self.assertIn("info->data_pa + (offset - text_size)", body)
+
+    def test_a_segment_that_was_not_found_has_no_address(self):
+        body = function_body(self.source, "gfx_image_pa")
+        self.assertIsNotNone(body)
+        self.assertIn("if (info->data_pa == 0) return 0;", body)
+
+    def test_the_patch_does_not_add_an_offset_to_text(self):
+        for name in ("gfx_save_firmware", "gfx_patch_firmware",
+                     "gfx_restore_firmware", "gfx_find_spare_page"):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertNotIn("text_pa + info->", body, name)
+            self.assertNotIn("text_pa + regions", body, name)
+
+    def test_the_shellcode_page_is_named_by_its_address(self):
+        body = function_body(self.source, "gfx_run_patchfinder")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_image_pa(info->shc_offset)", body)
+
+    def test_a_spare_page_in_a_missing_segment_is_skipped(self):
+        body = function_body(self.source, "gfx_find_spare_page")
+        self.assertIsNotNone(body)
+        self.assertIn("is not reachable", body)
+        self.assertIn("if (pa == 0) {", body)
+
+
 class BuildIdentity(unittest.TestCase):
     """A hand-signed install can silently be an older build.
 

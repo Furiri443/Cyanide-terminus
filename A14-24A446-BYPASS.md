@@ -716,6 +716,14 @@ the `__DATA` signature was not among the readable ones, then the arena the image
 lives in is not in the kernel's phys map and the derivation needs the firmware
 VA from somewhere else — that is a finding about this build, not another guess.
 
+The same run also closed a hole the 18:16 evidence opened and nothing had plugged:
+the patch's own offsets are in `__DATA` (`_rtk_page_tables`, the spare pages
+between `__gxf_data` and `__data`), and `text_pa + offset` for those addresses
+lands in the ISP image. `gfx_image_pa()` translates by segment now — offsets
+below `0x4c000` from `text_pa`, the rest from `data_pa`, and **zero** when
+`__DATA` was not found, which a spare-page candidate treats as "not reachable"
+instead of placing shellcode in somebody else's `__TEXT`.
+
 ---
 
 ## What would make this file valuable
