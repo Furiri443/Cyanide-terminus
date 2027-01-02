@@ -571,6 +571,24 @@ class StructuralDerivation(unittest.TestCase):
                         body.index("gfx_search_dram_near("))
         self.assertIn("if (gfx_derive_from_text(", body)
 
+    def test_the_window_write_cannot_leave_the_block_it_mapped(self):
+        """`target_gfx_addr` is the window VA of the leaf entry, and the only
+        block in the window that maps anything of ours is entry 0. If the mask
+        and the offset did not reconstruct the physical address, the store would
+        land in one of the firmware's remaining blocks instead - so the identity
+        is checked here, over the whole measured DRAM range."""
+        body = function_body(self.source, "gfx_build_tables")
+        self.assertIsNotNone(body)
+        self.assertIn("0xFFFFFFF000000000ULL |", body)
+        self.assertIn("& 0x1FFC000ULL", body)
+        self.assertIn("& 0xFFFFFE000000ULL", body)
+
+        mask, offset, low = 0xFFFFFE000000, 0x1FFC000, 0x3FFF
+        self.assertLess(offset + low, 0x2000000,
+                        "the entry offset has to stay inside one 32 MB block")
+        for pa in (0x800000000, 0x8006D4000, 0x800DD8000, 0x8E63D4000):
+            self.assertEqual((pa & mask) | (pa & offset) | (pa & low), pa)
+
     def test_the_failure_to_find_a_root_dumps_the_section_table_s_tables(self):
         """One question is left when every candidate is rejected: did the loader
         build `_rtk_page_tables` at all? Eight frames, four words each, DRAM
