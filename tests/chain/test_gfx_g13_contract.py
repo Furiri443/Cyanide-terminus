@@ -392,6 +392,14 @@ class SegmentTranslation(unittest.TestCase):
         self.assertIn("GFX_IMAGE_DATA_VA - GFX_IMAGE_VA", body)
         self.assertIn("info->data_pa + (offset - text_size)", body)
 
+    def test_the_translation_uses_the_info_it_is_given(self):
+        """The patch runs before gGfx.info is filled, so the caller's struct is
+        the only one that has __DATA's address at that moment."""
+        body = function_body(self.source, "gfx_image_pa")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_image_pa(const gfx_g13_info_t *info, uint32_t offset)", body)
+        self.assertNotIn("gGfx", body)
+
     def test_a_segment_that_was_not_found_has_no_address(self):
         body = function_body(self.source, "gfx_image_pa")
         self.assertIsNotNone(body)
@@ -408,7 +416,7 @@ class SegmentTranslation(unittest.TestCase):
     def test_the_shellcode_page_is_named_by_its_address(self):
         body = function_body(self.source, "gfx_run_patchfinder")
         self.assertIsNotNone(body)
-        self.assertIn("gfx_image_pa(info->shc_offset)", body)
+        self.assertIn("gfx_image_pa(info, info->shc_offset)", body)
 
     def test_a_spare_page_in_a_missing_segment_is_skipped(self):
         body = function_body(self.source, "gfx_find_spare_page")
