@@ -318,8 +318,16 @@ class KernelMapReads(unittest.TestCase):
     def test_a_block_outside_the_kernel_map_is_counted_not_mapped(self):
         body = function_body(self.source, "gfx_find_image_data")
         self.assertIsNotNone(body)
-        self.assertIn("gfx_kread_dram(base, block, 0x10000) != 0x10000", body)
+        self.assertIn("uint32_t got = gfx_kread_dram(base, block, 0x10000);", body)
+        self.assertIn("if (got == 0) {", body)
         self.assertIn("not in the kernel map", body)
+
+    def test_a_half_read_block_still_has_its_pages_checked(self):
+        """A run boundary is not a reason to throw away the pages that came."""
+        for name in ("gfx_find_image_data", "gfx_scan_arena_for_root"):
+            body = function_body(self.source, name)
+            self.assertIsNotNone(body, name)
+            self.assertIn("off + 0x4000 <= got", body, name)
 
     def test_a_short_read_is_a_hole_and_not_an_error(self):
         body = function_body(self.source, "gfx_kread_dram")
