@@ -561,14 +561,44 @@ class StructuralDerivation(unittest.TestCase):
         self.assertIn("(call & 0xFC000000) != 0x94000000", body)
         self.assertIn("0xD5033F9F", body)
 
-    def test_the_call_hook_returns_to_the_msr(self):
+    def test_the_hook_carries_the_whole_patch_and_returns_past_the_dsb(self):
+        """A countdown branches straight to the dsb, so the hook cannot assume the
+        firmware just installed the root: it installs one, invalidates, stores."""
         body = function_body(self.source, "gfx_gen_shellcode")
         self.assertIsNotNone(body)
         self.assertIn("info->firmware_method == 3", body)
-        self.assertIn("info->ttbr1_load_offset + 0x4", body)
+        self.assertIn("info->hook_offset + 0x4", body)
+        install = body.index("0xD5182020")            # msr ttbr1_el1, x0
+        invalidate = body.index("0xD508871F")         # tlbi vmalle1
+        store = body.index("0xF9000128")              # str x8, [x9]
+        self.assertLess(install, invalidate)
+        self.assertLess(invalidate, store)
 
-    def test_the_eight_byte_copier_keeps_the_instruction_after_the_hook(self):
-        """The copier writes two words; the second must be what was there."""
+    def test_the_one_site_patch_does_not_write_the_load_site(self):
+        """Writing there would be a branch that mostly does not execute."""
+        patchfinder = function_body(self.source, "gfx_patchfinder_msr")
+        self.assertIsNotNone(patchfinder)
+        self.assertIn("info->patch_load_site = false;", patchfinder)
+        save = function_body(self.source, "gfx_save_firmware")
+        self.assertIsNotNone(save)
+        self.assertIn("if (info->patch_load_site)", save)
+        patch = function_body(self.source, "gfx_patch_firmware")
+        self.assertIsNotNone(patch)
+        self.assertIn("skip_ttbr1 = !info->patch_load_site;", patch)
+        restore = function_body(self.source, "gfx_restore_firmware")
+        self.assertIsNotNone(restore)
+        self.assertIn("gGfx.saved_ttbr1_size", restore)
+
+    def test_the_window_table_is_copied_rather_than_emptied(self):
+        """The firmware keeps running on the new root; its other window entries
+        have to survive the patch."""
+        body = function_body(self.source, "gfx_build_tables")
+        self.assertIsNotNone(body)
+        self.assertIn("gfx_mem_copy(l2, (void *)window_src, 0x4000)", body)
+        self.assertIn("data[0x38]", body)
+        self.assertIn("starts empty", body)
+
+    def test_the_a13_shape_still_keeps_the_branch_it_returns_to(self):
         body = function_body(self.source, "gfx_gen_shellcode")
         self.assertIsNotNone(body)
         self.assertIn("info->ttbr1_keep_word", body)

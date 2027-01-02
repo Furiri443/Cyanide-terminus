@@ -431,8 +431,8 @@ Predictions for the next run, all visible in one `gfx` report:
 | # | prediction | line |
 | --- | --- | --- |
 | 6 | `structure: text 0x8006d4000 …` appears before any DRAM sweep | `structure:` |
-| 7 | the slot names a frame in `0x8006d0000..0x800b00000`; 8 of 8 entries are in `_rtk_page_tables` (`0x800b48000`..`0x800b68000`); entry 7 → `0x800b58000` | `root[0..7]`, `N of 8 there` |
-| 8 | the shellcode lands at `0x49000` (or `0x51000`) and the patch hook is at `0x1c84` / `0x1cd8` | `spare page`, `TTBR1 install at 0x1c88` |
+| 7 | the slot names a frame; 8 of 8 entries land inside `_rtk_page_tables` (`0x800748000`..`0x800768000`), and entry 7's table is `0x800764000` | `root[0..7]`, `N of 8 there`, `window table` |
+| 8 | the shellcode lands at `0x49000` (or `0x51000`), the hook is at `0x1cd8` and nothing is written at `0x1c84` | `shellcode at`, `TTBR1 install at 0x1c88 … (the load site is not patched…)`, `firmware saved: … ttbr1 0x1c84 (not written)` |
 | 9 | the GPU installs the PTE inside the 4-second window, after at most four suspend/resume nudges | `waiting for the PTE: …` lines and then `verified PAPT write` |
 
 A contradiction in row 7 that still leaves eight valid distinct tables is
@@ -440,6 +440,85 @@ information, not a fault: it means the tables are not where the section table
 says, and the log will have said where they are. A contradiction that leaves
 fewer than eight means the frame at the slot is not this firmware's root, and
 the run has already fallen back to the search.
+
+---
+
+### The `dsb` is a join point, so the patch moves onto it
+
+The disassembly that produced the two patch sites also produced the reason to
+keep only one of them. `__TEXT` at VA `0x1c60`, with the file mapping derived
+below:
+
+```
+1c78  adrp  x0, 0xffffff8000047000
+1c7c  add   x0, x0, #0xfa6
+1c80  add   x0, x0, #8          ; the stamped eight bytes at 0x47fae
+1c84  bl    0x1df0              ; read them, little-endian
+1c88  msr   ttbr1_el1, x0       ; <- the install, and it runs once
+...
+1c9c  adrp  x7, 0xffffff8000045000
+1ca0  add   x7, x7, #0x608      ; _rtk_tunables, a countdown
+1ca4  ldr   x7, [x7]
+1ca8  sub   x7, x7, #1
+1cac  cbnz  x7, 0x1cd8          ; <- straight to the dsb, past the msr
+...
+1cd8  dsb   sy
+1cdc  mrs   x0, sctlr_el1
+```
+
+The `dsb` at `0x1cd8` is reached two ways: by falling through `0x1cd4` after the
+one-time setup, and by the `cbnz` at `0x1cac` on every pass after the first. So
+the `msr` is a site that executes once and the `dsb` is a site that executes
+every time - and the patch has to live where the passes are. A hook that relied
+on the `msr` would, on the second display transition, write the PTE through
+*the firmware's own* root, to whatever that root maps at the window's address:
+not the page table, and not before a reboot.
+
+What the shellcode does at `0x1cd8` therefore includes the install:
+
+```
+0x00  movz/movk/movk x0 = the L1 this run built
+0x0c  msr  ttbr1_el1, x0
+0x10  tlbi vmalle1
+0x14  dsb  ish
+0x18  isb
+0x1c  mov/movk/movk x9 = 0xfffffff000000000 | offset
+0x28  movz/movk×3   x8 = the PTE
+0x38  str  x8, [x9]
+0x3c  dsb  sy
+0x40  b    0x1cdc
+```
+
+Seventeen words, `0x44` bytes, and the copier carries `0x48`. The `tlbi` is not
+decoration: TTBR1 writes do not invalidate anything, the window's address may
+still be cached against the old table, and a store that hits that entry writes
+to the wrong page while looking like a success. Install, invalidate, then store,
+in that order, in one instruction stream.
+
+Because the root is installed by the shellcode, the load site at `0x1c84` is not
+patched at all: a branch there would be a branch that mostly does not execute,
+and the copier - which always writes both sites - is told to skip it
+(`skip_ttbr1`, set from `patch_load_site`). Nothing is saved or restored at
+`0x1c84` either, so no stale bytes can be written over live code.
+
+### Two more things the image said
+
+**The file mapping.** The 11:33 run's twelve-qword dump around the marker occurs
+in `armfw_g13p.im4p` at `0x4aa0` and in both later sub-images, so for the first
+one `file = VA + 0x4060` - not `0x4000`, which is what the segment's `fileoff`
+suggests and what an earlier note used. With the derived delta, `bl 0x1df0` and
+`msr ttbr1_el1, x0` sit exactly at `0x1c84` and `0x1c88`, the `dsb` at `0x1cd8`,
+the slot at `0x47fae` reads zero (stamped at boot), and `_rtk_boot_l1` and
+`_rtk_page_tables` read zero (filled at boot). Every constant the exploit uses
+was re-checked against the file through that delta.
+
+**The window table.** `_rtk_boot_l1`'s entry 7 at runtime points at an L2 table
+that the firmware's own root uses for `0xFFFFFFF000000000`. The replacement L2 is
+now a *copy* of that table with entry 0 changed, not a zeroed page with entry 0
+set: after the patch the firmware keeps running on this root, so every other
+entry in that window has to keep working. A zeroed table would turn any of them
+into a fault on the next display transition - a hang with no log line, which is
+the failure mode this section exists to avoid.
 
 ---
 
